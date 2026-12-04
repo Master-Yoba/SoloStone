@@ -25,7 +25,7 @@ Blizzard service and never logs in anywhere.
 ## Before you start
 
 1. Windows 10 or 11, 64-bit.
-2. Hearthstone installed through Battle.net.
+2. A Windows Hearthstone client from Battle.net or the [client downloader](#get-the-tested-hearthstone-client).
 3. About 12.5 GB free for the copy.
 4. **Quit Battle.net and its update agent first.** Right-click the Battle.net icon in the tray and choose Quit.
    SoloStone refuses to install, update or run while they are open. Do the same every time before you play. If it
@@ -34,6 +34,34 @@ Blizzard service and never logs in anywhere.
 ## Download
 
 From the [Releases page](https://github.com/KeyStarr/SoloStone/releases), download `SoloStone-Setup-<version>.exe`.
+
+## Get the tested Hearthstone client
+
+If Battle.net has already updated your game, you can get the version SoloStone was tested with directly from Blizzard. Save [download_hearthstone.py](../tools/download_hearthstone.py) using GitHub’s **Download raw file** button. With Python 3.10 or newer installed, open PowerShell in the folder where you saved it and run:
+
+```powershell
+py -3 download_hearthstone.py
+```
+
+Choose one or more languages by number or code, or enter `all`. English base files are always included. The tool shows the build, selected languages and disk space, checks availability, then downloads and verifies each file. English alone takes about 12.3 GiB for version 37.0.0.254477. Allow additional space for SoloStone’s separate copy.
+
+At **Your Hearthstone folder** in SoloStone Setup, choose **Browse** and select the folder printed when the download finishes. The default is `HearthstoneClients\<version>` in your user folder.
+
+To check another exact Windows build before downloading, run:
+
+```powershell
+py -3 download_hearthstone.py --version 36.6.0.253216 --languages enUS,frFR --check
+```
+
+`--check` reads manifests and probes the CDN without writing client files. A successful check means every selected file has a reachable source. Its full contents are verified during download. An override may be untested with SoloStone. Blizzard can remove older builds, and historical version lookup uses BlizzTrack. If the check reports a network or catalog error, retry it later.
+
+To choose a destination or resume an interrupted download, run:
+
+```powershell
+py -3 download_hearthstone.py "D:\HearthstoneClients\37.0.0.254477" --languages enUS,frFR
+```
+
+Use an empty folder for a new build. Rerunning against the same folder verifies existing files and adds newly selected languages. To reuse matching files from an existing Hearthstone installation, add `--reuse "D:\Games\Hearthstone"`.
 
 ## Run the setup
 

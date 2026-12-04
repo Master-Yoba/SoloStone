@@ -22,7 +22,7 @@ casual matches, deck building, packs and progress, and Dungeon Run, all kept on 
 
 ## Just want to play?
 
-You need Windows 10 or 11 (64-bit), Hearthstone installed through Battle.net, and about 12.5 GB free.
+You need Windows 10 or 11 (64-bit), a Windows Hearthstone client, and about 12.5 GB free for SoloStone’s copy. If Battle.net has updated past the tested version, [get the tested Hearthstone client](docs/INSTALL.md#get-the-tested-hearthstone-client).
 
 1. **Quit Battle.net**: right-click its icon in the tray, choose **Quit**. Do this every time before you play.
 2. Download **`SoloStone-Setup-0.5.0.exe`** from the [latest release](https://github.com/KeyStarr/SoloStone/releases/latest).
@@ -52,8 +52,7 @@ Something went wrong? Tell us on [Discord](https://discord.gg/e45QgKHmC2). The f
 ## What it is not
 
 - **Not online.** No server, no matchmaking, no multiplayer. SoloStone never logs in anywhere.
-- **Not a way to get Hearthstone.** You need the game installed through Battle.net first. SoloStone ships no
-  Hearthstone program files, art or sound.
+- **Game files come from Blizzard.** SoloStone ships no Hearthstone program files, art or sound.
 - **Not for sale.** SoloStone takes no money of any kind, from anyone.
 
 The card data file does contain card names and English card text taken from the game, which belong to Blizzard.
