@@ -56,6 +56,45 @@ jobs:
         with:
           dotnet-version: '10.0.402'
 
+      - name: Import macOS signing certificate (optional)
+        id: signing
+        env:
+          CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+          CERT_PASS: ${{ secrets.MACOS_CERT_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "${CERT_P12}" ]; then
+            echo "No MACOS_CERT_P12 secret configured; using ad-hoc signing (-)."
+            echo "identity=-" >> "$GITHUB_OUTPUT"
+            echo "keychain=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          KC="$RUNNER_TEMP/solostone-build.keychain-db"
+          KC_PASS="$(uuidgen)"
+          echo "$CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+
+          security create-keychain -p "$KC_PASS" "$KC"
+          security set-keychain-settings -lut 21600 "$KC"
+          security unlock-keychain -p "$KC_PASS" "$KC"
+          security import "$RUNNER_TEMP/cert.p12" -P "$CERT_PASS" -A -t cert -f pkcs12 -k "$KC"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KC_PASS" "$KC"
+          security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
+
+          # Extract the 40-hex-char SHA-1 thumbprint of the imported code-signing identity.
+          SIGN_ID="$(security find-identity -v -p codesigning "$KC" | awk '/^[[:space:]]*[0-9]+\)/ { print $2; exit }')"
+          if [ -z "$SIGN_ID" ]; then
+            # Self-signed certs without Apple CA chain may not pass -v; fall back to listing all identities in the temp keychain.
+            SIGN_ID="$(security find-identity -p codesigning "$KC" | awk '/^[[:space:]]*[0-9]+\)/ { print $2; exit }')"
+          fi
+          if [ -z "$SIGN_ID" ]; then
+            echo "Failed to locate code-signing identity in imported certificate." >&2
+            exit 1
+          fi
+          echo "Loaded signing identity: $SIGN_ID"
+          echo "identity=$SIGN_ID" >> "$GITHUB_OUTPUT"
+          echo "keychain=$KC" >> "$GITHUB_OUTPUT"
+
       - name: Stage reference DLLs
         run: |
           set -euo pipefail
@@ -90,11 +129,16 @@ jobs:
             RIDS="$RID_CHOICE"
           fi
 
+          SIGN_ARGS=(--sign-identity "${{ steps.signing.outputs.identity }}")
+          if [ -n "${{ steps.signing.outputs.keychain }}" ]; then
+            SIGN_ARGS+=(--keychain "${{ steps.signing.outputs.keychain }}")
+          fi
+
           FIRST=1
           for RID in $RIDS; do
-            EXTRA=""
+            EXTRA=()
             if [ "$FIRST" -eq 0 ]; then
-              EXTRA="--skip-plugin-build"
+              EXTRA=(--skip-plugin-build)
             fi
             python3 installer/build-macos.py \
               --out "$OUT/$RID" \
@@ -104,7 +148,8 @@ jobs:
               --loader-cache /tmp/ss-loader-cache \
               --client-reference references/game \
               --dmg \
-              $EXTRA
+              "${SIGN_ARGS[@]}" \
+              "${EXTRA[@]}"
             cp "$OUT/$RID"/SoloStone-*.dmg "$DIST/"
             FIRST=0
           done
@@ -132,7 +177,26 @@ jobs:
           VERSION="${{ inputs.version || '0.6.0' }}"
           CLIENT_VER="${{ inputs.client_version || '37.2.0.258741' }}"
           TAG="macos-v${VERSION}"
+          DMG_URL="https://github.com/${{ github.repository }}/releases/download/${TAG}/SoloStone-${VERSION}-macos-arm64.dmg"
+
+          cat <<EOF > /tmp/release-notes.md
+          Built on GitHub Actions (\`macos-15\`) for macOS Hearthstone \`${CLIENT_VER}\`.
+
+          ### Quick install (no Gatekeeper quarantine)
+          \`\`\`sh
+          curl -fsSL -o /tmp/SoloStone.dmg "${DMG_URL}" && open /tmp/SoloStone.dmg
+          \`\`\`
+          Drag **SoloStone.app** into **Applications** and eject the disk image.
+
+          ### Browser download
+          If you downloaded the \`.dmg\` through a browser, clear quarantine once after dragging to Applications:
+          \`\`\`sh
+          xattr -dr com.apple.quarantine /Applications/SoloStone.app
+          \`\`\`
+          EOF
+
           if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --notes-file /tmp/release-notes.md
             gh release upload "$TAG" /tmp/solostone-dmg-dist/SoloStone-*.dmg /tmp/solostone-dmg-dist/SHA256SUMS.txt --clobber
           else
             gh release create "$TAG" \
@@ -140,5 +204,13 @@ jobs:
               /tmp/solostone-dmg-dist/SHA256SUMS.txt \
               --prerelease \
               --title "SoloStone ${VERSION} (macOS)" \
-              --notes "Built on GitHub Actions (macos-15) for Hearthstone ${CLIENT_VER}. Unsigned build: clear quarantine after dragging to Applications with \`xattr -dr com.apple.quarantine /Applications/SoloStone.app\`."
+              --notes-file /tmp/release-notes.md
+          fi
+
+      - name: Clean up temporary keychain
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/cert.p12"
+          if [ -n "${{ steps.signing.outputs.keychain }}" ]; then
+            security delete-keychain "${{ steps.signing.outputs.keychain }}" || true
           fi
