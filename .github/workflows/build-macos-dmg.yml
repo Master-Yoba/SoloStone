@@ -196,7 +196,7 @@ jobs:
           EOF
 
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release edit "$TAG" --notes-file /tmp/release-notes.md
+            gh release edit "$TAG" --draft=false --prerelease --tag "$TAG" --notes-file /tmp/release-notes.md
             gh release upload "$TAG" /tmp/solostone-dmg-dist/SoloStone-*.dmg /tmp/solostone-dmg-dist/SHA256SUMS.txt --clobber
           else
             gh release create "$TAG" \
