@@ -38,7 +38,7 @@ permissions:
 
 jobs:
   build-macos-dmg:
-    runs-on: macos-14
+    runs-on: macos-26
     steps:
       - name: Checkout SoloStone fork
         uses: actions/checkout@v4
@@ -180,7 +180,7 @@ jobs:
           DMG_URL="https://github.com/${{ github.repository }}/releases/download/${TAG}/SoloStone-${VERSION}-macos-arm64.dmg"
 
           cat <<EOF > /tmp/release-notes.md
-          Built on GitHub Actions (\`macos-14\`) for macOS Hearthstone \`${CLIENT_VER}\`.
+          Built on GitHub Actions (\`macos-26\`) for macOS Hearthstone \`${CLIENT_VER}\`.
 
           ### Quick install (no Gatekeeper quarantine)
           \`\`\`sh
