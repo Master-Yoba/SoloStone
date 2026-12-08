@@ -1,0 +1,135 @@
+name: Build macOS DMG (Fork)
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'SoloStone version (e.g. 0.6.0)'
+        required: true
+        default: '0.6.0'
+        type: string
+      client_version:
+        description: 'Client version folder in solostone-ref-dlls (e.g. 37.2.0.258741)'
+        required: true
+        default: '37.2.0.258741'
+        type: string
+      rid:
+        description: 'Target architecture'
+        required: true
+        default: 'osx-arm64'
+        type: choice
+        options:
+          - osx-arm64
+          - osx-x64
+          - both
+      publish_release:
+        description: 'Attach built DMG(s) to a prerelease on this fork'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos-dmg:
+    runs-on: macos-15
+    steps:
+      - name: Checkout SoloStone fork
+        uses: actions/checkout@v4
+
+      - name: Checkout private reference DLLs
+        uses: actions/checkout@v4
+        with:
+          repository: Master-Yoba/solostone-ref-dlls
+          token: ${{ secrets.REF_DLLS_TOKEN }}
+          path: _ref-dlls
+          persist-credentials: false
+
+      - name: Setup .NET 10.0.402
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.402'
+
+      - name: Stage reference DLLs
+        run: |
+          set -euo pipefail
+          CLIENT_VER="${{ inputs.client_version }}"
+          SRC="_ref-dlls/macos/${CLIENT_VER}/game"
+          if [ ! -d "$SRC" ]; then
+            echo "Missing reference folder: $SRC" >&2
+            exit 1
+          fi
+          mkdir -p references/game references/bepinex /tmp/ss-loader-cache
+          cp "$SRC"/*.dll references/game/
+          python3 installer/loader_inputs.py fetch \
+            --list installer/loader-inputs.macos.json \
+            --out /tmp/ss-loader \
+            --cache /tmp/ss-loader-cache
+          cp /tmp/ss-loader/BepInEx/core/BepInEx.dll references/bepinex/
+          cp /tmp/ss-loader/BepInEx/core/0Harmony.dll references/bepinex/
+          rm -rf _ref-dlls
+
+      - name: Build macOS SoloStone.app and DMG
+        run: |
+          set -euo pipefail
+          OUT="/tmp/solostone-macos-out"
+          DIST="/tmp/solostone-dmg-dist"
+          mkdir -p "$DIST"
+
+          if [ "${{ inputs.rid }}" = "both" ]; then
+            RIDS="osx-arm64 osx-x64"
+          else
+            RIDS="${{ inputs.rid }}"
+          fi
+
+          FIRST=1
+          for RID in $RIDS; do
+            EXTRA=""
+            if [ "$FIRST" -eq 0 ]; then
+              EXTRA="--skip-plugin-build"
+            fi
+            python3 installer/build-macos.py \
+              --out "$OUT/$RID" \
+              --version "${{ inputs.version }}" \
+              --rid "$RID" \
+              --repo "${{ github.repository }}" \
+              --loader-cache /tmp/ss-loader-cache \
+              --client-reference references/game \
+              --dmg \
+              $EXTRA
+            cp "$OUT/$RID"/SoloStone-*.dmg "$DIST/"
+            FIRST=0
+          done
+
+          cd "$DIST"
+          shasum -a 256 SoloStone-*.dmg > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          ls -lh
+
+      - name: Upload DMG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: solostone-${{ inputs.version }}-macos-${{ inputs.rid }}
+          path: |
+            /tmp/solostone-dmg-dist/SoloStone-*.dmg
+            /tmp/solostone-dmg-dist/SHA256SUMS.txt
+          if-no-files-found: error
+
+      - name: Publish prerelease on fork
+        if: ${{ inputs.publish_release }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="macos-v${{ inputs.version }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" /tmp/solostone-dmg-dist/SoloStone-*.dmg /tmp/solostone-dmg-dist/SHA256SUMS.txt --clobber
+          else
+            gh release create "$TAG" \
+              /tmp/solostone-dmg-dist/SoloStone-*.dmg \
+              /tmp/solostone-dmg-dist/SHA256SUMS.txt \
+              --prerelease \
+              --title "SoloStone ${{ inputs.version }} (macOS)" \
+              --notes "Built on GitHub Actions (macos-15) for Hearthstone ${{ inputs.client_version }}. Unsigned build: clear quarantine after dragging to Applications with \`xattr -dr com.apple.quarantine /Applications/SoloStone.app\`."
+          fi
