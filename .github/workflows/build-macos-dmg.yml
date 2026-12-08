@@ -260,10 +260,16 @@ jobs:
             --loader-cache "$env:RUNNER_TEMP\ss-loader-cache"
           if ($LASTEXITCODE -ne 0) { throw "stage.py failed (exit $LASTEXITCODE)" }
 
+          $clientRefDir = Join-Path $env:RUNNER_TEMP 'ss-client-ref'
+          $clientManaged = Join-Path $clientRefDir 'Hearthstone_Data\Managed'
+          New-Item -ItemType Directory -Force -Path $clientManaged | Out-Null
+          Copy-Item -Path 'references\game\*.dll' -Destination $clientManaged
+          Set-Content -LiteralPath (Join-Path $clientRefDir 'Hearthstone.exe') -Value 'ci-reference-placeholder' -Encoding ascii
+
           powershell -ExecutionPolicy Bypass -File .\installer\build.ps1 `
             -Staged $stageDir `
             -Version $version `
-            -ClientReference (Join-Path $PWD 'references\game') `
+            -ClientReference $clientRefDir `
             -OutDir $outDir
           if ($LASTEXITCODE -ne 0) { throw "build.ps1 failed (exit $LASTEXITCODE)" }
 
