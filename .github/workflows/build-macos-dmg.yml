@@ -1,6 +1,11 @@
 name: Build macOS DMG (Fork)
 
 on:
+  push:
+    branches:
+      - fork/macos-dmg-ci
+    tags:
+      - 'macos-v*'
   workflow_dispatch:
     inputs:
       version:
@@ -54,7 +59,7 @@ jobs:
       - name: Stage reference DLLs
         run: |
           set -euo pipefail
-          CLIENT_VER="${{ inputs.client_version }}"
+          CLIENT_VER="${{ inputs.client_version || '37.2.0.258741' }}"
           SRC="_ref-dlls/macos/${CLIENT_VER}/game"
           if [ ! -d "$SRC" ]; then
             echo "Missing reference folder: $SRC" >&2
@@ -77,10 +82,12 @@ jobs:
           DIST="/tmp/solostone-dmg-dist"
           mkdir -p "$DIST"
 
-          if [ "${{ inputs.rid }}" = "both" ]; then
+          VERSION="${{ inputs.version || '0.6.0' }}"
+          RID_CHOICE="${{ inputs.rid || 'osx-arm64' }}"
+          if [ "$RID_CHOICE" = "both" ]; then
             RIDS="osx-arm64 osx-x64"
           else
-            RIDS="${{ inputs.rid }}"
+            RIDS="$RID_CHOICE"
           fi
 
           FIRST=1
@@ -91,7 +98,7 @@ jobs:
             fi
             python3 installer/build-macos.py \
               --out "$OUT/$RID" \
-              --version "${{ inputs.version }}" \
+              --version "$VERSION" \
               --rid "$RID" \
               --repo "${{ github.repository }}" \
               --loader-cache /tmp/ss-loader-cache \
@@ -110,19 +117,21 @@ jobs:
       - name: Upload DMG artifact
         uses: actions/upload-artifact@v4
         with:
-          name: solostone-${{ inputs.version }}-macos-${{ inputs.rid }}
+          name: solostone-${{ inputs.version || '0.6.0' }}-macos-${{ inputs.rid || 'osx-arm64' }}
           path: |
             /tmp/solostone-dmg-dist/SoloStone-*.dmg
             /tmp/solostone-dmg-dist/SHA256SUMS.txt
           if-no-files-found: error
 
       - name: Publish prerelease on fork
-        if: ${{ inputs.publish_release }}
+        if: ${{ inputs.publish_release == true || startsWith(github.ref, 'refs/tags/macos-v') }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          TAG="macos-v${{ inputs.version }}"
+          VERSION="${{ inputs.version || '0.6.0' }}"
+          CLIENT_VER="${{ inputs.client_version || '37.2.0.258741' }}"
+          TAG="macos-v${VERSION}"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" /tmp/solostone-dmg-dist/SoloStone-*.dmg /tmp/solostone-dmg-dist/SHA256SUMS.txt --clobber
           else
@@ -130,6 +139,6 @@ jobs:
               /tmp/solostone-dmg-dist/SoloStone-*.dmg \
               /tmp/solostone-dmg-dist/SHA256SUMS.txt \
               --prerelease \
-              --title "SoloStone ${{ inputs.version }} (macOS)" \
-              --notes "Built on GitHub Actions (macos-15) for Hearthstone ${{ inputs.client_version }}. Unsigned build: clear quarantine after dragging to Applications with \`xattr -dr com.apple.quarantine /Applications/SoloStone.app\`."
+              --title "SoloStone ${VERSION} (macOS)" \
+              --notes "Built on GitHub Actions (macos-15) for Hearthstone ${CLIENT_VER}. Unsigned build: clear quarantine after dragging to Applications with \`xattr -dr com.apple.quarantine /Applications/SoloStone.app\`."
           fi
