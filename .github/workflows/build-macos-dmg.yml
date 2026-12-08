@@ -1,4 +1,4 @@
-name: Build macOS DMG (Fork)
+name: Build Launchers (Fork)
 
 on:
   push:
@@ -6,6 +6,7 @@ on:
       - fork/macos-dmg-ci
     tags:
       - 'macos-v*'
+      - 'fork-v*'
   workflow_dispatch:
     inputs:
       version:
@@ -18,8 +19,18 @@ on:
         required: true
         default: '37.2.0.258741'
         type: string
+      platforms:
+        description: 'Target platforms to build'
+        required: true
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - macos
+          - windows
+          - linux
       rid:
-        description: 'Target architecture'
+        description: 'macOS target architecture'
         required: true
         default: 'osx-arm64'
         type: choice
@@ -28,7 +39,7 @@ on:
           - osx-x64
           - both
       publish_release:
-        description: 'Attach built DMG(s) to a prerelease on this fork'
+        description: 'Attach built launcher artifacts to a prerelease on this fork'
         required: false
         default: false
         type: boolean
@@ -37,7 +48,8 @@ permissions:
   contents: write
 
 jobs:
-  build-macos-dmg:
+  build-macos:
+    if: ${{ inputs.platforms == '' || inputs.platforms == 'all' || inputs.platforms == 'macos' }}
     runs-on: macos-15-intel
     steps:
       - name: Checkout SoloStone fork
@@ -159,7 +171,7 @@ jobs:
           cat SHA256SUMS.txt
           ls -lh
 
-      - name: Upload DMG artifact
+      - name: Upload macOS artifact
         uses: actions/upload-artifact@v4
         with:
           name: solostone-${{ inputs.version || '0.6.0' }}-macos-${{ inputs.rid || 'osx-arm64' }}
@@ -168,49 +180,278 @@ jobs:
             /tmp/solostone-dmg-dist/SHA256SUMS.txt
           if-no-files-found: error
 
-      - name: Publish prerelease on fork
-        if: ${{ inputs.publish_release == true || startsWith(github.ref, 'refs/tags/macos-v') }}
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          VERSION="${{ inputs.version || '0.6.0' }}"
-          CLIENT_VER="${{ inputs.client_version || '37.2.0.258741' }}"
-          TAG="macos-v${VERSION}"
-          DMG_URL="https://github.com/${{ github.repository }}/releases/download/${TAG}/SoloStone-${VERSION}-macos-arm64.dmg"
-
-          cat <<EOF > /tmp/release-notes.md
-          Built on GitHub Actions (\`macos-15-intel\`) for macOS Hearthstone \`${CLIENT_VER}\`.
-
-          ### Quick install (no Gatekeeper quarantine)
-          \`\`\`sh
-          curl -fsSL -o /tmp/SoloStone.dmg "${DMG_URL}" && open /tmp/SoloStone.dmg
-          \`\`\`
-          Drag **SoloStone.app** into **Applications** and eject the disk image.
-
-          ### Browser download
-          If you downloaded the \`.dmg\` through a browser, clear quarantine once after dragging to Applications:
-          \`\`\`sh
-          xattr -dr com.apple.quarantine /Applications/SoloStone.app
-          \`\`\`
-          EOF
-
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release edit "$TAG" --draft=false --prerelease --tag "$TAG" --notes-file /tmp/release-notes.md
-            gh release upload "$TAG" /tmp/solostone-dmg-dist/SoloStone-*.dmg /tmp/solostone-dmg-dist/SHA256SUMS.txt --clobber
-          else
-            gh release create "$TAG" \
-              /tmp/solostone-dmg-dist/SoloStone-*.dmg \
-              /tmp/solostone-dmg-dist/SHA256SUMS.txt \
-              --prerelease \
-              --title "SoloStone ${VERSION} (macOS)" \
-              --notes-file /tmp/release-notes.md
-          fi
-
       - name: Clean up temporary keychain
         if: always()
         run: |
           rm -f "$RUNNER_TEMP/cert.p12"
           if [ -n "${{ steps.signing.outputs.keychain }}" ]; then
             security delete-keychain "${{ steps.signing.outputs.keychain }}" || true
+          fi
+
+  build-windows:
+    if: ${{ inputs.platforms == '' || inputs.platforms == 'all' || inputs.platforms == 'windows' }}
+    runs-on: windows-latest
+    steps:
+      - name: Checkout SoloStone fork
+        uses: actions/checkout@v4
+
+      - name: Checkout private reference DLLs
+        uses: actions/checkout@v4
+        with:
+          repository: Master-Yoba/solostone-ref-dlls
+          token: ${{ secrets.REF_DLLS_TOKEN }}
+          path: _ref-dlls
+          persist-credentials: false
+
+      - name: Setup .NET 10.0.402
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.402'
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Stage reference DLLs
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $clientVer = '${{ inputs.client_version }}'
+          if ([string]::IsNullOrWhiteSpace($clientVer)) { $clientVer = '37.2.0.258741' }
+          $src = "_ref-dlls\windows\$clientVer\game"
+          if (-not (Test-Path -LiteralPath $src)) {
+            throw "Missing reference folder: $src"
+          }
+          New-Item -ItemType Directory -Force -Path references\game, references\bepinex, "$env:RUNNER_TEMP\ss-loader-cache" | Out-Null
+          Copy-Item -Path "$src\*.dll" -Destination references\game\
+          python installer\loader_inputs.py fetch `
+            --out "$env:RUNNER_TEMP\ss-loader" `
+            --cache "$env:RUNNER_TEMP\ss-loader-cache"
+          if ($LASTEXITCODE -ne 0) { throw "loader_inputs.py failed (exit $LASTEXITCODE)" }
+          Copy-Item -LiteralPath "$env:RUNNER_TEMP\ss-loader\BepInEx\core\BepInEx.dll" -Destination references\bepinex\
+          Copy-Item -LiteralPath "$env:RUNNER_TEMP\ss-loader\BepInEx\core\0Harmony.dll" -Destination references\bepinex\
+          Remove-Item -LiteralPath _ref-dlls -Recurse -Force
+
+      - name: Build Windows launcher, update zip, and setup installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = '${{ inputs.version }}'
+          if ([string]::IsNullOrWhiteSpace($version)) { $version = '0.6.0' }
+          $dotnet = (Get-Command dotnet).Source
+          $toolDir = Join-Path $env:RUNNER_TEMP 'ss-tool'
+          $stageDir = Join-Path $env:RUNNER_TEMP 'ss-stage'
+          $outDir = Join-Path $env:RUNNER_TEMP 'ss-win-out'
+          $distDir = Join-Path $env:RUNNER_TEMP 'ss-win-dist'
+          New-Item -ItemType Directory -Force -Path $distDir | Out-Null
+
+          & $dotnet build installer\SoloStone.Launcher.Tests\SoloStone.Launcher.Tests.csproj -c Release --artifacts-path $toolDir -p:NuGetAudit=false -nologo -v q
+          if ($LASTEXITCODE -ne 0) { throw "Launcher.Tests build failed (exit $LASTEXITCODE)" }
+          $toolDll = Join-Path $toolDir 'bin\SoloStone.Launcher.Tests\release\SoloStone.Launcher.Tests.dll'
+          if (-not (Test-Path -LiteralPath $toolDll)) { throw "Missing tool DLL at $toolDll" }
+          $env:SOLOSTONE_TOOL_DLL = $toolDll
+
+          python installer\stage.py `
+            --dotnet $dotnet `
+            --out $stageDir `
+            --version $version `
+            --repo '${{ github.repository }}' `
+            --loader-cache "$env:RUNNER_TEMP\ss-loader-cache"
+          if ($LASTEXITCODE -ne 0) { throw "stage.py failed (exit $LASTEXITCODE)" }
+
+          powershell -ExecutionPolicy Bypass -File .\installer\build.ps1 `
+            -Staged $stageDir `
+            -Version $version `
+            -ClientReference (Join-Path $PWD 'references\game') `
+            -OutDir $outDir
+          if ($LASTEXITCODE -ne 0) { throw "build.ps1 failed (exit $LASTEXITCODE)" }
+
+          $files = @(
+            "SoloStone-Setup-$version.exe",
+            "SoloStone-$version.zip"
+          )
+          $sums = @()
+          foreach ($name in $files) {
+            $srcFile = Join-Path $outDir $name
+            Copy-Item -LiteralPath $srcFile -Destination (Join-Path $distDir $name)
+            $hash = (Get-FileHash -LiteralPath $srcFile -Algorithm SHA256).Hash.ToLowerInvariant()
+            $sums += "$hash  $name"
+          }
+          Copy-Item -LiteralPath (Join-Path $outDir 'build-result.json') -Destination (Join-Path $distDir 'build-result.json')
+          [IO.File]::WriteAllText((Join-Path $distDir 'SHA256SUMS.txt'), ($sums -join "`n") + "`n", [Text.UTF8Encoding]::new($false))
+          Get-Content (Join-Path $distDir 'SHA256SUMS.txt')
+          Get-ChildItem -LiteralPath $distDir
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: solostone-${{ inputs.version || '0.6.0' }}-windows
+          path: |
+            ${{ runner.temp }}/ss-win-dist/SoloStone-Setup-*.exe
+            ${{ runner.temp }}/ss-win-dist/SoloStone-*.zip
+            ${{ runner.temp }}/ss-win-dist/build-result.json
+            ${{ runner.temp }}/ss-win-dist/SHA256SUMS.txt
+          if-no-files-found: error
+
+  build-linux:
+    if: ${{ inputs.platforms == '' || inputs.platforms == 'all' || inputs.platforms == 'linux' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout SoloStone fork
+        uses: actions/checkout@v4
+
+      - name: Checkout private reference DLLs
+        uses: actions/checkout@v4
+        with:
+          repository: Master-Yoba/solostone-ref-dlls
+          token: ${{ secrets.REF_DLLS_TOKEN }}
+          path: _ref-dlls
+          persist-credentials: false
+
+      - name: Setup .NET 10.0.402
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.402'
+
+      - name: Stage reference DLLs
+        run: |
+          set -euo pipefail
+          CLIENT_VER="${{ inputs.client_version || '37.2.0.258741' }}"
+          SRC="_ref-dlls/windows/${CLIENT_VER}/game"
+          if [ ! -d "$SRC" ]; then
+            echo "Missing reference folder: $SRC" >&2
+            exit 1
+          fi
+          mkdir -p references/game references/bepinex /tmp/ss-loader-cache
+          cp "$SRC"/*.dll references/game/
+          python3 installer/loader_inputs.py fetch \
+            --out /tmp/ss-loader \
+            --cache /tmp/ss-loader-cache
+          cp /tmp/ss-loader/BepInEx/core/BepInEx.dll references/bepinex/
+          cp /tmp/ss-loader/BepInEx/core/0Harmony.dll references/bepinex/
+          rm -rf _ref-dlls
+
+      - name: Build Linux launcher tarball
+        run: |
+          set -euo pipefail
+          VERSION="${{ inputs.version || '0.6.0' }}"
+          DOTNET="$(command -v dotnet)"
+          TOOL_DIR="/tmp/ss-tool"
+          STAGE_DIR="/tmp/ss-stage"
+          OUT_DIR="/tmp/ss-linux-out"
+          DIST_DIR="/tmp/ss-linux-dist"
+          mkdir -p "$DIST_DIR" /tmp/ss-linux-cache
+
+          "$DOTNET" build installer/SoloStone.Launcher.Tests/SoloStone.Launcher.Tests.csproj -c Release --artifacts-path "$TOOL_DIR" -p:NuGetAudit=false -nologo -v q
+          export SOLOSTONE_TOOL_DLL="$TOOL_DIR/bin/SoloStone.Launcher.Tests/release/SoloStone.Launcher.Tests.dll"
+          test -f "$SOLOSTONE_TOOL_DLL"
+
+          python3 installer/stage.py \
+            --dotnet "$DOTNET" \
+            --out "$STAGE_DIR" \
+            --version "$VERSION" \
+            --repo "${{ github.repository }}" \
+            --loader-cache /tmp/ss-loader-cache
+
+          python3 installer/package_linux.py \
+            --staged "$STAGE_DIR" \
+            --version "$VERSION" \
+            --out "$OUT_DIR" \
+            --dotnet "$DOTNET" \
+            --cache /tmp/ss-linux-cache
+
+          cp "$OUT_DIR"/SoloStone-linux-*.tar.gz "$DIST_DIR/"
+          cd "$DIST_DIR"
+          sha256sum SoloStone-linux-*.tar.gz > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          ls -lh
+
+      - name: Upload Linux artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: solostone-${{ inputs.version || '0.6.0' }}-linux
+          path: |
+            /tmp/ss-linux-dist/SoloStone-linux-*.tar.gz
+            /tmp/ss-linux-dist/SHA256SUMS.txt
+          if-no-files-found: error
+
+  publish-release:
+    needs: [build-macos, build-windows, build-linux]
+    if: ${{ always() && (inputs.publish_release == true || startsWith(github.ref, 'refs/tags/macos-v') || startsWith(github.ref, 'refs/tags/fork-v')) && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download built artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: _dist
+
+      - name: Publish prerelease on fork
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          VERSION="${{ inputs.version || '0.6.0' }}"
+          CLIENT_VER="${{ inputs.client_version || '37.2.0.258741' }}"
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            TAG="macos-v${VERSION}"
+          fi
+
+          mkdir -p _release
+          shopt -s nullglob
+          for f in _dist/*/SoloStone-*.dmg _dist/*/SoloStone-Setup-*.exe _dist/*/SoloStone-*.zip _dist/*/SoloStone-linux-*.tar.gz; do
+            cp "$f" _release/
+          done
+          cat _dist/*/SHA256SUMS.txt | sort -k2 > _release/SHA256SUMS.txt
+          cat _release/SHA256SUMS.txt
+          ls -lh _release/
+
+          {
+            echo "Built on GitHub Actions for Hearthstone \`${CLIENT_VER}\`."
+            echo ""
+            if compgen -G "_release/SoloStone-*.dmg" > /dev/null; then
+              DMG_URL="https://github.com/${{ github.repository }}/releases/download/${TAG}/SoloStone-${VERSION}-macos-arm64.dmg"
+              cat <<EOF
+          ### macOS
+          Quick install (no Gatekeeper quarantine):
+          \`\`\`sh
+          curl -fsSL -o /tmp/SoloStone.dmg "${DMG_URL}" && open /tmp/SoloStone.dmg
+          \`\`\`
+          Drag **SoloStone.app** into **Applications** and eject the disk image.
+
+          If you downloaded the \`.dmg\` through a browser, clear quarantine once after dragging to Applications:
+          \`\`\`sh
+          xattr -dr com.apple.quarantine /Applications/SoloStone.app
+          \`\`\`
+
+          EOF
+            fi
+            if compgen -G "_release/SoloStone-Setup-*.exe" > /dev/null; then
+              cat <<EOF
+          ### Windows
+          Run \`SoloStone-Setup-${VERSION}.exe\` (or extract \`SoloStone-${VERSION}.zip\`).
+
+          EOF
+            fi
+            if compgen -G "_release/SoloStone-linux-*.tar.gz" > /dev/null; then
+              cat <<EOF
+          ### Linux
+          Extract \`SoloStone-linux-${VERSION}.tar.gz\` and run \`./solostone\`.
+
+          EOF
+            fi
+          } > /tmp/release-notes.md
+
+          ASSETS=(_release/*)
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --draft=false --prerelease --tag "$TAG" --notes-file /tmp/release-notes.md
+            gh release upload "$TAG" "${ASSETS[@]}" --clobber
+          else
+            gh release create "$TAG" \
+              "${ASSETS[@]}" \
+              --prerelease \
+              --title "SoloStone ${VERSION}" \
+              --notes-file /tmp/release-notes.md
           fi
