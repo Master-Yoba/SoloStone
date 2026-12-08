@@ -395,6 +395,7 @@ jobs:
       - name: Publish prerelease on fork
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           VERSION="${{ inputs.version || '0.6.0' }}"
@@ -402,7 +403,7 @@ jobs:
           if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
             TAG="${GITHUB_REF_NAME}"
           else
-            TAG="macos-v${VERSION}"
+            TAG="fork-v${VERSION}"
           fi
 
           mkdir -p _release
