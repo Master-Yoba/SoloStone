@@ -149,7 +149,7 @@ jobs:
               --client-reference references/game \
               --dmg \
               "${SIGN_ARGS[@]}" \
-              "${EXTRA[@]}"
+              ${EXTRA[@]+"${EXTRA[@]}"}
             cp "$OUT/$RID"/SoloStone-*.dmg "$DIST/"
             FIRST=0
           done
