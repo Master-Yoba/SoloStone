@@ -85,6 +85,7 @@ def build_icns_from_ico(ico_path: Path, icns_path: Path):
 
 
 def write_info_plist(app_dir: Path, version: str):
+    bundle_version = version.split('-', 1)[0]
     plist = f"""<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -108,9 +109,9 @@ def write_info_plist(app_dir: Path, version: str):
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>{version}</string>
+    <string>{bundle_version}</string>
     <key>CFBundleVersion</key>
-    <string>{version}</string>
+    <string>{bundle_version}</string>
     <key>LSApplicationCategoryType</key>
     <string>public.app-category.games</string>
     <key>LSMinimumSystemVersion</key>
