@@ -1,0 +1,482 @@
+name: Fork Launcher Releases
+run-name: ${{ github.event_name == 'push' && format('Launcher preview · {0} · {1}', github.ref_name, github.sha) || format('Stock launchers · {0}', inputs.version || 'current release') }}
+
+on:
+  push:
+    branches:
+      - 'preview/**'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Upstream version (e.g. 0.6.0). Blank uses the release manifest.'
+        type: string
+      macos_revision:
+        description: 'Optional full SHA of a compatible macOS port in the fork.'
+        type: string
+      publish:
+        description: 'Publish the stock release. Clear to build artifacts only.'
+        type: boolean
+        default: true
+
+concurrency:
+  group: launcher-release-${{ github.ref }}
+  queue: max
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    if: github.repository == 'Master-Yoba/SoloStone'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      name: ${{ steps.plan.outputs.name }}
+      tag: ${{ steps.plan.outputs.tag }}
+      source: ${{ steps.plan.outputs.source }}
+      source_repo: ${{ steps.plan.outputs.source_repo }}
+      macos_source: ${{ steps.plan.outputs.macos_source }}
+      macos_repo: ${{ steps.plan.outputs.macos_repo }}
+      client_version: ${{ steps.plan.outputs.client_version }}
+      prerelease: ${{ steps.plan.outputs.prerelease }}
+      publish: ${{ steps.plan.outputs.publish }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Resolve release version and source revisions
+        id: plan
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+          RELEASE_MACOS_REVISION: ${{ inputs.macos_revision }}
+          RELEASE_PUBLISH: ${{ inputs.publish }}
+        run: python3 .github/scripts/launcher_release.py
+
+  build-macos:
+    needs: plan
+    timeout-minutes: 45
+    runs-on: macos-15-intel
+    steps:
+      - name: Checkout build source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          repository: ${{ needs.plan.outputs.macos_repo }}
+          ref: ${{ needs.plan.outputs.macos_source }}
+          persist-credentials: false
+
+      - name: Checkout private reference DLLs
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          repository: Master-Yoba/solostone-ref-dlls
+          token: ${{ secrets.REF_DLLS_TOKEN }}
+          path: _ref-dlls
+          persist-credentials: false
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9  # v4.3.1
+        with:
+          global-json-file: global.json
+
+      - name: Import macOS signing certificate (optional)
+        id: signing
+        env:
+          CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+          CERT_PASS: ${{ secrets.MACOS_CERT_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "${CERT_P12}" ]; then
+            echo "No MACOS_CERT_P12 secret configured; using ad-hoc signing (-)."
+            echo "identity=-" >> "$GITHUB_OUTPUT"
+            echo "keychain=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          KC="$RUNNER_TEMP/solostone-build.keychain-db"
+          KC_PASS="$(uuidgen)"
+          echo "$CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+
+          security create-keychain -p "$KC_PASS" "$KC"
+          security set-keychain-settings -lut 21600 "$KC"
+          security unlock-keychain -p "$KC_PASS" "$KC"
+          security import "$RUNNER_TEMP/cert.p12" -P "$CERT_PASS" -A -t cert -f pkcs12 -k "$KC"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KC_PASS" "$KC"
+          security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
+
+          # Extract the 40-hex-char SHA-1 thumbprint of the imported code-signing identity.
+          SIGN_ID="$(security find-identity -v -p codesigning "$KC" | awk '/^[[:space:]]*[0-9]+\)/ { print $2; exit }')"
+          if [ -z "$SIGN_ID" ]; then
+            # Self-signed certs without Apple CA chain may not pass -v; fall back to listing all identities in the temp keychain.
+            SIGN_ID="$(security find-identity -p codesigning "$KC" | awk '/^[[:space:]]*[0-9]+\)/ { print $2; exit }')"
+          fi
+          if [ -z "$SIGN_ID" ]; then
+            echo "Failed to locate code-signing identity in imported certificate." >&2
+            exit 1
+          fi
+          echo "Loaded signing identity: $SIGN_ID"
+          echo "identity=$SIGN_ID" >> "$GITHUB_OUTPUT"
+          echo "keychain=$KC" >> "$GITHUB_OUTPUT"
+
+      - name: Stage reference DLLs
+        run: |
+          set -euo pipefail
+          CLIENT_VER="${{ needs.plan.outputs.client_version }}"
+          SRC="_ref-dlls/macos/${CLIENT_VER}/game"
+          if [ ! -d "$SRC" ]; then
+            echo "Missing reference folder: $SRC" >&2
+            exit 1
+          fi
+          mkdir -p references/game references/bepinex /tmp/ss-loader-cache
+          cp "$SRC"/*.dll references/game/
+          python3 installer/loader_inputs.py fetch \
+            --list installer/loader-inputs.macos.json \
+            --out /tmp/ss-loader \
+            --cache /tmp/ss-loader-cache
+          cp /tmp/ss-loader/BepInEx/core/BepInEx.dll references/bepinex/
+          cp /tmp/ss-loader/BepInEx/core/0Harmony.dll references/bepinex/
+          rm -rf _ref-dlls
+
+      - name: Build macOS SoloStone.app and DMG
+        run: |
+          set -euo pipefail
+          OUT="/tmp/solostone-macos-out"
+          DIST="/tmp/solostone-dmg-dist"
+          mkdir -p "$DIST"
+
+          VERSION="${{ needs.plan.outputs.version }}"
+          SIGN_ARGS=(--sign-identity "${{ steps.signing.outputs.identity }}")
+          if [ -n "${{ steps.signing.outputs.keychain }}" ]; then
+            SIGN_ARGS+=(--keychain "${{ steps.signing.outputs.keychain }}")
+          fi
+
+          FIRST=1
+          for RID in osx-arm64 osx-x64; do
+            EXTRA=()
+            if [ "$FIRST" -eq 0 ]; then
+              EXTRA=(--skip-plugin-build)
+            fi
+            python3 installer/build-macos.py \
+              --out "$OUT/$RID" \
+              --version "$VERSION" \
+              --rid "$RID" \
+              --repo "${{ needs.plan.outputs.macos_repo }}" \
+              --loader-cache /tmp/ss-loader-cache \
+              --client-reference references/game \
+              --dmg \
+              "${SIGN_ARGS[@]}" \
+              ${EXTRA[@]+"${EXTRA[@]}"}
+            cp "$OUT/$RID"/SoloStone-*.dmg "$DIST/"
+            FIRST=0
+          done
+
+          cd "$DIST"
+          shasum -a 256 SoloStone-*.dmg > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          ls -lh
+
+      - name: Upload macOS artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: launcher-macos
+          path: |
+            /tmp/solostone-dmg-dist/SoloStone-*.dmg
+            /tmp/solostone-dmg-dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Clean up temporary keychain
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/cert.p12"
+          if [ -n "${{ steps.signing.outputs.keychain }}" ]; then
+            security delete-keychain "${{ steps.signing.outputs.keychain }}" || true
+          fi
+
+  build-windows:
+    needs: plan
+    timeout-minutes: 45
+    runs-on: windows-latest
+    steps:
+      - name: Checkout build source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          repository: ${{ needs.plan.outputs.source_repo }}
+          ref: ${{ needs.plan.outputs.source }}
+          persist-credentials: false
+
+      - name: Checkout private reference DLLs
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          repository: Master-Yoba/solostone-ref-dlls
+          token: ${{ secrets.REF_DLLS_TOKEN }}
+          path: _ref-dlls
+          persist-credentials: false
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9  # v4.3.1
+        with:
+          global-json-file: global.json
+
+      - name: Setup Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
+        with:
+          python-version: '3.12'
+
+      - name: Stage reference DLLs
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $clientVer = '${{ needs.plan.outputs.client_version }}'
+          $src = "_ref-dlls\windows\$clientVer\game"
+          if (-not (Test-Path -LiteralPath $src)) {
+            throw "Missing reference folder: $src"
+          }
+          New-Item -ItemType Directory -Force -Path references\game, references\bepinex, "$env:RUNNER_TEMP\ss-loader-cache" | Out-Null
+          Copy-Item -Path "$src\*.dll" -Destination references\game\
+          python installer\loader_inputs.py fetch `
+            --out "$env:RUNNER_TEMP\ss-loader" `
+            --cache "$env:RUNNER_TEMP\ss-loader-cache"
+          if ($LASTEXITCODE -ne 0) { throw "loader_inputs.py failed (exit $LASTEXITCODE)" }
+          Copy-Item -LiteralPath "$env:RUNNER_TEMP\ss-loader\BepInEx\core\BepInEx.dll" -Destination references\bepinex\
+          Copy-Item -LiteralPath "$env:RUNNER_TEMP\ss-loader\BepInEx\core\0Harmony.dll" -Destination references\bepinex\
+          Remove-Item -LiteralPath _ref-dlls -Recurse -Force
+
+      - name: Build Windows launcher, update zip, and setup installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = '${{ needs.plan.outputs.version }}'
+          $dotnet = (Get-Command dotnet).Source
+          $toolDir = Join-Path $env:RUNNER_TEMP 'ss-tool'
+          $stageDir = Join-Path $env:RUNNER_TEMP 'ss-stage'
+          $outDir = Join-Path $env:RUNNER_TEMP 'ss-win-out'
+          $distDir = Join-Path $env:RUNNER_TEMP 'ss-win-dist'
+          New-Item -ItemType Directory -Force -Path $distDir | Out-Null
+
+          & $dotnet build installer\SoloStone.Launcher.Tests\SoloStone.Launcher.Tests.csproj -c Release --artifacts-path $toolDir -p:NuGetAudit=false -nologo -v q
+          if ($LASTEXITCODE -ne 0) { throw "Launcher.Tests build failed (exit $LASTEXITCODE)" }
+          $toolDll = Join-Path $toolDir 'bin\SoloStone.Launcher.Tests\release\SoloStone.Launcher.Tests.dll'
+          if (-not (Test-Path -LiteralPath $toolDll)) { throw "Missing tool DLL at $toolDll" }
+          $env:SOLOSTONE_TOOL_DLL = $toolDll
+
+          python installer\stage.py `
+            --dotnet $dotnet `
+            --out $stageDir `
+            --version $version `
+            --repo '${{ needs.plan.outputs.source_repo }}' `
+            --loader-cache "$env:RUNNER_TEMP\ss-loader-cache"
+          if ($LASTEXITCODE -ne 0) { throw "stage.py failed (exit $LASTEXITCODE)" }
+
+          $clientRefDir = Join-Path $env:RUNNER_TEMP 'ss-client-ref'
+          $clientManaged = Join-Path $clientRefDir 'Hearthstone_Data\Managed'
+          New-Item -ItemType Directory -Force -Path $clientManaged | Out-Null
+          Copy-Item -Path 'references\game\*.dll' -Destination $clientManaged
+          Set-Content -LiteralPath (Join-Path $clientRefDir 'Hearthstone.exe') -Value 'ci-reference-placeholder' -Encoding ascii
+
+          powershell -ExecutionPolicy Bypass -File .\installer\build.ps1 `
+            -Staged $stageDir `
+            -Version $version `
+            -ClientReference $clientRefDir `
+            -OutDir $outDir
+          if ($LASTEXITCODE -ne 0) { throw "build.ps1 failed (exit $LASTEXITCODE)" }
+
+          $files = @(
+            "SoloStone-Setup-$version.exe",
+            "SoloStone-$version.zip"
+          )
+          $sums = @()
+          foreach ($name in $files) {
+            $srcFile = Join-Path $outDir $name
+            Copy-Item -LiteralPath $srcFile -Destination (Join-Path $distDir $name)
+            $hash = (Get-FileHash -LiteralPath $srcFile -Algorithm SHA256).Hash.ToLowerInvariant()
+            $sums += "$hash  $name"
+          }
+          Copy-Item -LiteralPath (Join-Path $outDir 'build-result.json') -Destination (Join-Path $distDir 'build-result.json')
+          [IO.File]::WriteAllText((Join-Path $distDir 'SHA256SUMS.txt'), ($sums -join "`n") + "`n", [Text.UTF8Encoding]::new($false))
+          Get-Content (Join-Path $distDir 'SHA256SUMS.txt')
+          Get-ChildItem -LiteralPath $distDir
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: launcher-windows
+          path: |
+            ${{ runner.temp }}/ss-win-dist/SoloStone-Setup-*.exe
+            ${{ runner.temp }}/ss-win-dist/SoloStone-*.zip
+            ${{ runner.temp }}/ss-win-dist/build-result.json
+            ${{ runner.temp }}/ss-win-dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14
+
+  build-linux:
+    needs: plan
+    timeout-minutes: 45
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout build source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          repository: ${{ needs.plan.outputs.source_repo }}
+          ref: ${{ needs.plan.outputs.source }}
+          persist-credentials: false
+
+      - name: Checkout private reference DLLs
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          repository: Master-Yoba/solostone-ref-dlls
+          token: ${{ secrets.REF_DLLS_TOKEN }}
+          path: _ref-dlls
+          persist-credentials: false
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9  # v4.3.1
+        with:
+          global-json-file: global.json
+
+      - name: Stage reference DLLs
+        run: |
+          set -euo pipefail
+          CLIENT_VER="${{ needs.plan.outputs.client_version }}"
+          SRC="_ref-dlls/windows/${CLIENT_VER}/game"
+          if [ ! -d "$SRC" ]; then
+            echo "Missing reference folder: $SRC" >&2
+            exit 1
+          fi
+          mkdir -p references/game references/bepinex /tmp/ss-loader-cache
+          cp "$SRC"/*.dll references/game/
+          python3 installer/loader_inputs.py fetch \
+            --out /tmp/ss-loader \
+            --cache /tmp/ss-loader-cache
+          cp /tmp/ss-loader/BepInEx/core/BepInEx.dll references/bepinex/
+          cp /tmp/ss-loader/BepInEx/core/0Harmony.dll references/bepinex/
+          rm -rf _ref-dlls
+
+      - name: Build Linux launcher tarball
+        run: |
+          set -euo pipefail
+          VERSION="${{ needs.plan.outputs.version }}"
+          DOTNET="$(command -v dotnet)"
+          TOOL_DIR="/tmp/ss-tool"
+          STAGE_DIR="/tmp/ss-stage"
+          OUT_DIR="/tmp/ss-linux-out"
+          DIST_DIR="/tmp/ss-linux-dist"
+          mkdir -p "$DIST_DIR" /tmp/ss-linux-cache
+
+          "$DOTNET" build installer/SoloStone.Launcher.Tests/SoloStone.Launcher.Tests.csproj -c Release --artifacts-path "$TOOL_DIR" -p:NuGetAudit=false -nologo -v q
+          export SOLOSTONE_TOOL_DLL="$TOOL_DIR/bin/SoloStone.Launcher.Tests/release/SoloStone.Launcher.Tests.dll"
+          test -f "$SOLOSTONE_TOOL_DLL"
+
+          python3 installer/stage.py \
+            --dotnet "$DOTNET" \
+            --out "$STAGE_DIR" \
+            --version "$VERSION" \
+            --repo "${{ needs.plan.outputs.source_repo }}" \
+            --loader-cache /tmp/ss-loader-cache
+
+          python3 installer/package_linux.py \
+            --staged "$STAGE_DIR" \
+            --version "$VERSION" \
+            --out "$OUT_DIR" \
+            --dotnet "$DOTNET" \
+            --cache /tmp/ss-linux-cache
+
+          cp "$OUT_DIR"/SoloStone-linux-*.tar.gz "$DIST_DIR/"
+          cd "$DIST_DIR"
+          sha256sum SoloStone-linux-*.tar.gz > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          ls -lh
+
+      - name: Upload Linux artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: launcher-linux
+          path: |
+            /tmp/ss-linux-dist/SoloStone-linux-*.tar.gz
+            /tmp/ss-linux-dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    needs: [plan, build-macos, build-windows, build-linux]
+    if: needs.plan.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Download launcher artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          pattern: launcher-*
+          path: dist
+
+      - name: Verify and publish release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          RELEASE_TAG: ${{ needs.plan.outputs.tag }}
+          RELEASE_NAME: ${{ needs.plan.outputs.name }}
+          SOURCE_REVISION: ${{ needs.plan.outputs.source }}
+          MACOS_REVISION: ${{ needs.plan.outputs.macos_source }}
+          CLIENT_VERSION: ${{ needs.plan.outputs.client_version }}
+          PRERELEASE: ${{ needs.plan.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+
+          mkdir release
+          for platform in windows linux macos; do
+            (
+              cd "dist/launcher-$platform"
+              sha256sum --strict -c SHA256SUMS.txt
+            )
+          done
+
+          files=(
+            "SoloStone-Setup-${VERSION}.exe"
+            "SoloStone-${VERSION}.zip"
+            "SoloStone-linux-${VERSION}.tar.gz"
+            "SoloStone-${VERSION}-macos-arm64.dmg"
+            "SoloStone-${VERSION}-macos-x64.dmg"
+          )
+          cp "dist/launcher-windows/${files[0]}" "dist/launcher-windows/${files[1]}" release/
+          cp "dist/launcher-linux/${files[2]}" release/
+          cp "dist/launcher-macos/${files[3]}" "dist/launcher-macos/${files[4]}" release/
+          (cd release && sha256sum "${files[@]}" > SHA256SUMS.txt)
+
+          {
+            printf 'Built for Hearthstone `%s`.\n\n' "$CLIENT_VERSION"
+            printf 'Windows and Linux source: `%s`.\n' "$SOURCE_REVISION"
+            printf 'macOS source: `%s`.\n\n' "$MACOS_REVISION"
+            printf '[Build and verification logs](%s/%s/actions/runs/%s)\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID"
+          } > release-notes.md
+
+          # Reserve the tag after verification so a retry uses the same number even if upload fails.
+          tag_ref="refs/tags/$RELEASE_TAG"
+          tag_sha=$(git ls-remote "$GITHUB_SERVER_URL/$GH_REPO.git" "$tag_ref" "$tag_ref^{}" | tail -n 1 | cut -f 1)
+          if [[ -n "$tag_sha" && "$tag_sha" != "$SOURCE_REVISION" ]]; then
+            echo "Tag $RELEASE_TAG is for a different source revision." >&2
+            exit 1
+          fi
+
+          existing=$(gh release view "$RELEASE_TAG" --json isDraft,targetCommitish) || existing=
+          if [[ -n "$existing" && $(jq -r '.isDraft' <<< "$existing") != true ]]; then
+            echo "Release $RELEASE_TAG is already published."
+            exit 0
+          fi
+          if [[ -z "$tag_sha" ]]; then
+            if [[ -n "$existing" && $(jq -r '.targetCommitish' <<< "$existing") != "$SOURCE_REVISION" ]]; then
+              echo "Draft $RELEASE_TAG is for a different source revision." >&2
+              exit 1
+            fi
+            gh api --method POST "repos/$GH_REPO/git/refs" -f ref="$tag_ref" -f sha="$SOURCE_REVISION" --silent
+          fi
+          if [[ -n "$existing" ]]; then
+            gh release upload "$RELEASE_TAG" release/* --clobber
+            gh release edit "$RELEASE_TAG" --draft=false --prerelease="$PRERELEASE" --latest=false
+          else
+            gh release create "$RELEASE_TAG" release/* --verify-tag \
+              --target "$SOURCE_REVISION" --title "$RELEASE_NAME" --notes-file release-notes.md \
+              --prerelease="$PRERELEASE" --latest=false
+          fi
