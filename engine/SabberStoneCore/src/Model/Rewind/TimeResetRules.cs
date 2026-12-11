@@ -17,12 +17,17 @@ namespace SabberStoneCore.Model.Rewind
     /// </summary>
     internal static class TimeResetRules
     {
+        internal const int TemporalLoopDbfId = 48553;
         private const string RestartTreasure = "GILA_911";
         private const string AlternateTimeline = "GILA_BOSS_48t";
         private const string TimelineCounter = "GILA_BOSS_48e2";
         private const string InfiniteToki = "GILA_BOSS_48h";
         private const GameTag TimelinePending = (GameTag)34704;
+        private const GameTag TemporalLoopUsedTurn = (GameTag)34705;
 
+        internal static bool IsTemporalLoop(HeroPower power) => power.Card.AssetId == TemporalLoopDbfId;
+
+        internal static bool IsInternalTag(GameTag tag) => tag is TimelinePending or TemporalLoopUsedTurn;
         internal static void RequestAlternateTimeline(Controller caster)
         {
             if (!caster.Game.RewindDisabled) caster[TimelinePending] = 1;
@@ -55,7 +60,8 @@ namespace SabberStoneCore.Model.Rewind
         }
 
         internal static bool CanUseTemporalLoop(Game game) =>
-            game.RewindDisabled || (game.Rewind == null && SnapshotOf(game) != null);
+            game.CurrentPlayer != null && game.CurrentPlayer[TemporalLoopUsedTurn] != game.Turn &&
+            (game.RewindDisabled || (game.Rewind == null && SnapshotOf(game) != null));
 
         private static bool HasLethalRewind(Controller player) =>
             player.Hero.ToBeDestroyed && (player.AppliedEnchantments?.Any(e => e.Card.Id == "GILA_911e") ?? false);
@@ -104,7 +110,7 @@ namespace SabberStoneCore.Model.Rewind
             // A second restart keeps any passive already consumed in an earlier timeline.
             foreach (var removed in removedFirst) RunDeckRules.RemovePassive(fresh.Player1, removed);
             foreach (var removed in removedSecond) RunDeckRules.RemovePassive(fresh.Player2, removed);
-            if (survivor != null)
+            if (survivor != null && !survivor.Hero.ToBeDestroyed && currentHealth > 0)
             {
                 var hero = fresh.ControllerById(survivor.Id).Hero;
                 hero.BaseHealth = baseHealth;
@@ -134,7 +140,7 @@ namespace SabberStoneCore.Model.Rewind
                 return;
 
             Controller current = game.CurrentPlayer;
-            bool needsSnapshot = current.HeroPowers.Any(p => p.Card.Id == "GILA_900p")
+            bool needsSnapshot = current.HeroPowers.Any(IsTemporalLoop)
                 || current.HandZone.Any(c => c.Card.Id == "GILA_900h2");
             if (!needsSnapshot) return;
 
@@ -149,7 +155,7 @@ namespace SabberStoneCore.Model.Rewind
 
         internal static bool TryExecuteTemporalLoop(Game game, PlayerTask task)
         {
-            if (game == null || game.RewindDisabled || game.Rewind != null
+            if (game == null || game.RewindDisabled || !CanUseTemporalLoop(game)
                 || game.State != State.RUNNING || game.Step != Step.MAIN_ACTION
                 || game.Player1.Choice != null || game.Player2.Choice != null
                 || game.Resolution.HasSuspendedEffect || game.SpellCompletion != null
@@ -157,7 +163,7 @@ namespace SabberStoneCore.Model.Rewind
                 return false;
 
             HeroPower power = hpTask.Source as HeroPower ?? game.CurrentPlayer.Hero?.HeroPower;
-            if (power == null || power.Card.Id != "GILA_900p"
+            if (power == null || !IsTemporalLoop(power)
                 || !game.CurrentPlayer.HeroPowers.Contains(power) || !power.IsPlayable)
                 return false;
 
@@ -178,11 +184,10 @@ namespace SabberStoneCore.Model.Rewind
             // Advance RNG so replayed turns re-roll random outcomes even if the rewound turn consumed no RNG.
             _ = game.Random.Next();
 
-            EmitReset(game, powerId);
-
             Controller restoredController = game.ControllerById(controllerId);
-            HeroPower restoredPower = game.IdEntityDic.TryGetValue(powerId, out IPlayable entityPower) && entityPower is HeroPower hp
-                ? hp : restoredController.Hero?.HeroPower;
+            HeroPower restoredPower = restoredController.HeroPowers.FirstOrDefault(p => p.Id == powerId && IsTemporalLoop(p));
+            restoredController[TemporalLoopUsedTurn] = game.Turn;
+            EmitReset(game, restoredPower?.Id ?? game.Id);
             if (restoredPower != null) restoredPower.IsExhausted = true;
             restoredController.HeroPowerActivationsThisTurn = nextActivations;
             restoredController.NumTimesHeroPowerUsedThisGame = Math.Max(restoredController.NumTimesHeroPowerUsedThisGame + 1, nextGameUses);
