@@ -1,40 +1,49 @@
-<p align="center"><img src="docs/images/banner.jpg" alt="SoloStone logo and mascot: a friendly blue stone with a flame on its head, in a tavern at night" width="100%"></p>
+<h1 align="center"><img src="docs/images/banner.jpg" alt="SoloStone" width="100%"></h1>
 
-# SoloStone
+<p align="center">
+  <a href="https://github.com/KeyStarr/SoloStone/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/KeyStarr/SoloStone?include_prereleases&amp;color=187f7b&amp;label=release"></a>
+  <a href="https://github.com/KeyStarr/SoloStone/actions/workflows/tests.yml"><img alt="Tests on main" src="https://img.shields.io/github/actions/workflow/status/KeyStarr/SoloStone/tests.yml?branch=main&amp;label=tests"></a>
+  <a href="https://github.com/KeyStarr/SoloStone/actions/workflows/scan.yml"><img alt="Release scan on main" src="https://img.shields.io/github/actions/workflow/status/KeyStarr/SoloStone/scan.yml?branch=main&amp;label=release%20scan"></a>
+  <a href="https://discord.gg/e45QgKHmC2"><img alt="Join Discord" src="https://img.shields.io/badge/Discord-Join-5865F2?logo=discord&amp;logoColor=white"></a>
+  <a href="https://github.com/KeyStarr/SoloStone/releases"><img alt="Total release asset downloads" src="https://img.shields.io/github/downloads/KeyStarr/SoloStone/total?color=cb6b2d"></a>
+</p>
+
+<p align="center">
+  <strong>Play Hearthstone offline against computer opponents.</strong><br>
+  Build decks, open packs, climb the ladder or take on Dungeon Run. Your progress stays on your PC.
+</p>
+
+<p align="center">
+  <a href="https://github.com/KeyStarr/SoloStone/releases/latest"><img alt="Download SoloStone" height="36" src="https://img.shields.io/badge/Download%20SoloStone-F5B942?style=for-the-badge"></a><br>
+  <a href="#just-want-to-play">Windows setup</a> · <a href="docs/LINUX.md">Linux setup</a> · <a href="#how-it-works">How it works</a> · <a href="#contributing">Contributing</a>
+</p>
 
 > [!WARNING]
-> **Alpha 0.6.0.** SoloStone is in early playtesting, so bugs and blockers can happen. Feedback is very welcome:
-> if anything goes wrong, tell us on [Discord](https://discord.gg/e45QgKHmC2) or open an
-> [issue](https://github.com/KeyStarr/SoloStone/issues).
-
-> [!NOTE]
-> **From the author.** SoloStone is a one-person hobby project, and the code and docs are in rough shape: so far it
-> was built to work, not to be pretty. If people really want to play it, I'll invest more effort in cleaning it up.
-> I also have a full-time job and a family, so I'm often exhausted and may reply with delays for now. Thanks for your
-> patience.
+> **Alpha.** Bugs can block progress. Report problems on [Discord](https://discord.gg/e45QgKHmC2) or
+> [open an issue](https://github.com/KeyStarr/SoloStone/issues).
 
 SoloStone is an unofficial offline single-player mod for Hearthstone®. It requires your own legally obtained Hearthstone client. Not affiliated with, endorsed by, or sponsored by Blizzard Entertainment. Hearthstone is a trademark or registered trademark of Blizzard Entertainment, Inc.
-
-**Play Hearthstone offline, on your own PC, against computer opponents.** You get the game's own screens, ranked and
-casual matches, deck building, packs and progress, and Dungeon Run, all kept on your machine.
-
-[Just want to play?](#just-want-to-play) · [How it works](#how-it-works) · [Architecture decisions](docs/adr/README.md) · [Contributing](#contributing) · [Build from source](docs/BUILDING.md) · [Run the tests](docs/TESTING.md) ([how testing works](docs/TESTING-GUIDE.md))
 
 ## Just want to play?
 
 You need Windows 10 or 11 (64-bit), Hearthstone installed through Battle.net, and about 12.5 GB free.
 
 1. **Quit Battle.net**: right-click its icon in the tray, choose **Quit**. Do this every time before you play.
-2. Download **`SoloStone-Setup-0.6.0.exe`** from the [latest release](https://github.com/KeyStarr/SoloStone/releases/latest).
+2. Download **`SoloStone-Setup-<version>.exe`** from the [latest release](https://github.com/KeyStarr/SoloStone/releases/latest).
 3. Run it. Windows shows a blue **"Windows protected your PC"** page, because the installer has no paid code-signing
    certificate. Click **More info**, then **Run anyway**.
-4. Follow the five setup steps. When Windows asks for permission (for the firewall rules), click **Yes**.
+4. Follow the setup wizard and choose Windows Firewall (default) or AppContainer (Beta) for [offline protection](docs/INSTALL.md#choose-offline-protection).
 5. Start **SoloStone** from the desktop or Start menu shortcut and press **Play**.
 
 Something went wrong? Tell us on [Discord](https://discord.gg/e45QgKHmC2). The full guide is in [INSTALL.md](docs/INSTALL.md).
 
 **On Linux?** The game runs under Wine, started by a native Linux launcher that cuts the copy off from the network.
 Download **`SoloStone-linux-<version>.tar.gz`** and follow [LINUX.md](docs/LINUX.md).
+
+**On macOS?** Download **`SoloStone-<version>-macos-arm64.dmg`** (Apple Silicon) or **`SoloStone-<version>-macos-x64.dmg`**
+(Intel) from the [latest release](https://github.com/KeyStarr/SoloStone/releases/latest), drag `SoloStone.app` to
+Applications, and clear Gatekeeper quarantine for the unsigned build with
+`xattr -dr com.apple.quarantine /Applications/SoloStone.app`. See [BUILDING.md](docs/BUILDING.md#7-build-for-macos-solostoneapp-and-dmg) for details.
 
 ## What it is
 
@@ -72,8 +81,8 @@ flowchart LR
     HS["Your Hearthstone<br/>(only read)"]
     GH["GitHub releases"]
     subgraph PC["Your PC"]
-        L["SoloStone launcher<br/>checks version and firewall"]
-        subgraph COPY["Separate game copy, blocked from the internet"]
+        L["SoloStone launcher<br/>checks version and offline protection"]
+        subgraph COPY["Separate game copy, offline when launched through SoloStone"]
             UI["Game screens"]
             P["SoloStone plugin"]
             E["Rules engine<br/>(based on SabberStone)"]
@@ -90,9 +99,9 @@ flowchart LR
     P --> S
 ```
 
-1. **Install.** The setup copies your Hearthstone into `%LOCALAPPDATA%\SoloStone\client`, adds the mod files and asks
-   Windows to block every program in the copy from the internet.
-2. **Launch.** The launcher checks your client version and the firewall rules, then starts the copy.
+1. **Install.** Setup copies Hearthstone to the folder you choose (by default `%LOCALAPPDATA%\SoloStone\client`),
+   adds the mod files and checks offline protection. Only Firewall mode adds permanent rules for the copied programs.
+2. **Launch.** The launcher checks your client version and offline protection, then starts the copy.
 3. **Load.** A standard Unity mod loader ([BepInEx](https://github.com/BepInEx/BepInEx)) loads the SoloStone plugin
    inside the game. The plugin changes the game's code in memory only, each time the game starts. On disk, the copy
    gets the mod files and its own company name, so its settings stay apart from your Hearthstone.
@@ -105,16 +114,20 @@ flowchart LR
 5. **Save.** Your collection, decks, rank and rewards live in saves on your PC (`%LOCALAPPDATA%\SoloStone\saves`).
    Rewards are saved before they are shown, and the saves are backed up, so a crash does not lose or repeat them.
 
-**Safety checks.** SoloStone refuses to start if the firewall rules are missing, if it finds a network connection,
+**Safety checks.** The Windows launcher refuses to start if it cannot verify your chosen protection, if it finds a network connection,
 or if your game version is one it can't handle. Your own Hearthstone, your Battle.net
 app and your account are never touched.
+
+Windows Firewall is the default. In launchers that offer **AppContainer (Beta)**, you can switch without
+an administrator prompt, moving saves or copying the game again. AppContainer protects only games started
+through SoloStone. Always use the launcher.
 
 ## What to expect
 
 - **This is an alpha.** It has rough edges and has been tested on few machines.
 - **Windows first**, tested with Hearthstone clients 37.2.0.258741 and 37.0.0.254477. Linux works through Wine. It is new, and we tested
   it on one machine: see [LINUX.md](docs/LINUX.md). Steam Deck is not supported yet.
-- **Windows asks for permission** to add the firewall rules: once for a typical install. A copy with unusually
+- **Firewall mode** asks for administrator approval during setup. A copy with unusually
   many programs needs one prompt per batch, each adding its share of the rules.
 - **Hearthstone updates:**
 
@@ -129,6 +142,12 @@ app and your account are never touched.
 - **Card text** comes from SoloStone's own file, in English, so it can differ from your updated client or the live game.
 
 ## Contributing
+
+> [!NOTE]
+> **From the author.** SoloStone is a one-person hobby project, and the code and docs are in rough shape: so far it
+> was built to work, not to be pretty. If people really want to play it, I'll invest more effort in cleaning it up.
+> I also have a full-time job and a family, so I'm often exhausted and may reply with delays for now. Thanks for your
+> patience.
 
 **Issues and pull requests are welcome** ([CONTRIBUTING.md](.github/CONTRIBUTING.md): commits are signed off, and CI
 runs the public tests). The most useful help is:
@@ -157,6 +176,8 @@ Chat: [Discord](https://discord.gg/e45QgKHmC2)
   a set of patches on top of ours in your own fork.
 
 ### Repository layout
+
+[Architecture decisions](docs/adr/README.md) · [Build from source](docs/BUILDING.md) · [Run the tests](docs/TESTING.md) · [How testing works](docs/TESTING-GUIDE.md)
 
 | Folder | What is in it |
 |---|---|
