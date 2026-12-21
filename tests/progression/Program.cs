@@ -2,6 +2,14 @@ using System.Reflection;
 using System.Xml.Serialization;
 using SabberStoneCore.Model;
 
+if (args.SequenceEqual(new[] { "--duels-save" }))
+{
+    NpcWorldJson.Parser = text => MiniJSON.Json.Deserialize(text);
+    var dir = Directory.CreateTempSubdirectory();
+    try { RunProfileChecks.DuelsSave(dir.FullName); } finally { dir.Delete(true); }
+    return;
+}
+
 if (args.Length == 2 && args[0] == "--deck-premium-owner-save")
 {
     DeckPremiumChecks.OwnerSave(args[1]);

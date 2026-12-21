@@ -21,6 +21,29 @@ internal static class RunProfileChecks
     static bool Playable(string id) { try { return EngineCards.FromId(id).Implemented; } catch (KeyNotFoundException) { return false; } }
     static bool Labelled(string id) { try { return EngineCards.FromId(id) != null; } catch (KeyNotFoundException) { return false; } }
 
+    internal static void DuelsSave(string dir)
+    {
+        string path = Path.Combine(dir, "duels.xml");
+        var definition = RunDefinition.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "runs", "duels-s0-v1.json")));
+        var engine = new RunEngine(RunAdmission.Evaluate(definition, Playable, Labelled, RunClassCards.ClassCards));
+        string[] deck = "CS2_023 CS2_024 CS2_025 CS2_028 CS2_029 CS2_022 EX1_277 EX1_608 EX1_289 CS2_182 CS2_120 CS2_121 CS2_171 CS2_172 CS2_200".Split(' ');
+        using (var profile = new LocalProfile(path))
+        {
+            profile.CommitChange(next => next.GoldBalance = 1000);
+            profile.StartDuelsRun(engine, "MAGE", "PVPDR_SCH_Magep3", "PVPDR_042", deck, 101,
+                id => (int)EngineCards.FromId(id).Set, heroic: true);
+        }
+        using (var profile = new LocalProfile(path))
+        {
+            var run = profile.RunOf(definition);
+            Check(run.Heroic && run.HeroPower == "PVPDR_SCH_Magep3" && run.Deck.SequenceEqual(deck.Append("PVPDR_042"))
+                && run.DeckSlots.Select(card => card.SlotId).Distinct().Count() == 16, "Duels loadout and deck slots survive reload");
+            profile.RetireRun(engine);
+        }
+        using (var profile = new LocalProfile(path))
+            Check(profile.UnshownRunRewards(definition).Single().BossesDefeated == 0, "paid Duels zero-win receipt survives reload");
+    }
+
     static string Describe(RunState s) => s == null ? "none" : string.Join("|", s.Status, s.Step, s.Round, s.NextBoss, s.LostTo,
         string.Join(",", s.Deck), string.Join(",", s.Passives), string.Join(",", s.BossesFought), string.Join(",", s.PendingRewards),
         string.Join(",", s.ChosenBuckets),
@@ -645,6 +668,7 @@ internal static class RunProfileChecks
         rewardTable.CheckCoverage(definition.Rounds.Count);
         rewardTable.CheckPayoutBounds(GrindTiers.All, LocalProfile.MaximumRunRewardAmount);
         Check(RunRewardTable.MaximumRowAmount == LocalProfile.MaximumRunRewardAmount, "the table's raw row bound is the save's receipt amount cap");
+        DuelsSave(dir);
         FightXpChecks(dir, engine);
         DraftMetadataChecks(dir);
         MonsterHuntProfileChecks(dir);
