@@ -489,7 +489,7 @@ internal static partial class NativeUIProbe
     private static void RouteFinishedMatchToPicker()
     {
         if (!SceneMgr.IsInitialized()) return;
-        // A run fight's or co-op match's game scene belongs to its mode, which leaves it for its own screen.
+        // A run fight's, Duels match's, or co-op match's game scene belongs to its mode, which leaves it for its own screen.
         bool stable = active && ready && !sceneWaiting && !SceneMgr.Get().IsTransitioning() && !NativeRewardUI.Active
             && !NativeRunModes.OwnsMatch && !NativeDuelsMode.OwnsMatch && !NativeCoopMode.OwnsMatch(ClientBridge.CurrentMatch);
         if (LocalRewardPresentation.ShouldRouteFinishedToPicker(stable, Profile?.PendingRewardPresentation != null,

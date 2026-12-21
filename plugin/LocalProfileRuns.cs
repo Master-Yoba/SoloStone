@@ -179,7 +179,7 @@ public sealed partial class LocalProfile
     {
         RequireIdle(next);
         LocalRunSlot slot = Slot(next, engine.Definition, true);
-        RunState current = Usable(engine.Definition, slot);
+        RunState current = slot.Run == null ? null : Usable(engine.Definition, slot);
         if (current != null && current.Status == RunStatus.Active)
             throw new InvalidOperationException("A run of " + engine.Definition.Id + " is already active.");
         if (slot.PendingHeroic && slot.PendingHeroicHeroes != null && slot.PendingHeroicHeroes.Count > 0)
@@ -215,7 +215,7 @@ public sealed partial class LocalProfile
     {
         RequireIdle(next);
         LocalRunSlot slot = Slot(next, engine.Definition, true);
-        RunState current = Usable(engine.Definition, slot);
+        RunState current = slot.Run == null ? null : Usable(engine.Definition, slot);
         if (current != null && current.Status == RunStatus.Active)
             throw new InvalidOperationException("A run of " + engine.Definition.Id + " is already active.");
         bool alreadyPaid = heroic && slot.PendingHeroic;
@@ -241,7 +241,7 @@ public sealed partial class LocalProfile
     {
         RequireIdle(next);
         LocalRunSlot slot = Slot(next, engine.Definition, false);
-        RunState state = Usable(engine.Definition, slot);
+        RunState state = slot?.Run == null ? null : Usable(engine.Definition, slot);
         if (state == null || state.Status != RunStatus.Active)
             throw new InvalidOperationException("No active Duels run to continue.");
         if (state.Offer != null)
@@ -543,7 +543,7 @@ public sealed partial class LocalProfile
 
     // Presentation bookkeeping only: flipping Shown never grants or credits anything again. Exactly the receipts this
     // batch presented flip (a receipt added while a popup was up stays unshown for its own), and the history cap trims
-    // shown receipts, oldest first â€” never one still waiting for its popup.
+    // shown receipts, oldest first — never one still waiting for its popup.
     internal void MarkRunRewardsShown(RunDefinition definition, IEnumerable<string> shownIds, RunDifficulty difficulty = RunDifficulty.Normal) => CommitChange(next =>
     {
         LocalRunSlot slot = Slot(next, definition, false, difficulty);
@@ -596,7 +596,7 @@ public sealed partial class LocalProfile
     // only receipts the client has presented: an unshown one waits for its popup even past the cap (a save may hold the cap
     // of shown receipts plus the cap again waiting), and the trim runs again as receipts are marked shown. Unshown ones can
     // still pile up past the cap itself (runs ended without their popup ever showing); at twice the cap the save would no
-    // longer load (ValidateRuns refuses it), so the oldest never-presented one is trimmed there too â€” its gold, dust and
+    // longer load (ValidateRuns refuses it), so the oldest never-presented one is trimmed there too — its gold, dust and
     // packs were credited with the run's end, so only its audit record is dropped, never a grant.
     private static void TrimRunRewardReceipts(LocalRunSlot slot)
     {
@@ -686,7 +686,7 @@ public sealed partial class LocalProfile
             }
             // An Active run that already defeated every boss of the mode cannot exist (the engine ends the run as Won on
             // the last boss): a corrupted save like that is not continued, so it cannot be retired for a full-clear payout.
-            int maxWins = definition.SimulatedOpponents ? definition.MaxWins : definition.RoundsFor(state.ChapterId).Count;
+            int maxWins = definition.MaxWins > 0 ? definition.MaxWins : definition.RoundsFor(state.ChapterId).Count;
             if (state.Status == RunStatus.Active && state.BossesDefeated >= maxWins) return null;
             return state;
         }

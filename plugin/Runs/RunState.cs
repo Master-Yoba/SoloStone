@@ -87,7 +87,8 @@ public sealed class RunState
     internal bool OnDisplay => Status == RunStatus.Active || (Status != RunStatus.Retired && !RunEndSeen);
 
     public RunState Clone() => new RunState {
-        Definition = Definition, ChapterId = ChapterId, DefinitionVersion = DefinitionVersion, Class = Class, Hero = Hero, Seed = Seed, Step = Step,
+        Definition = Definition, ChapterId = ChapterId, DefinitionVersion = DefinitionVersion, Class = Class, Hero = Hero,
+        HeroPower = HeroPower, SignatureTreasure = SignatureTreasure, Seed = Seed, Step = Step,
         Status = Status, Difficulty = Difficulty, UnlockedTreasures = UnlockedTreasures.ToList(),
         CheckpointBossId = CheckpointBossId, RemainingBossHealth = RemainingBossHealth,
         DeckSlots = this.DeckSlots.Select(slot => slot.Copy()).ToList(),
@@ -98,7 +99,6 @@ public sealed class RunState
         PendingBossDamage = this.PendingBossDamage, PendingTavernId = this.PendingTavernId,
         TavernFromEscape = this.TavernFromEscape,
         CompletedTavernIds = this.CompletedTavernIds.ToList(),
-        HeroPower = HeroPower, SignatureTreasure = SignatureTreasure,
         BossesFought = BossesFought.ToList(), Defeated = Defeated.ToList(),
         ChosenBuckets = ChosenBuckets.ToList(),
         BossesDefeated = BossesDefeated, Losses = Losses, NextBoss = NextBoss, LostTo = LostTo,
