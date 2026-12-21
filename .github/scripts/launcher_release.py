@@ -29,7 +29,7 @@ def contains(revision, file):
 
 def check_version(version):
     if not isinstance(version, str) or not VERSION.fullmatch(version):
-        raise SystemExit("Use a stock release version such as 0.6.0.")
+        raise SystemExit("Use a stock release version such as 0.8.0.")
     return version
 
 
@@ -41,11 +41,18 @@ def preview_number(base_version, feature, tags, source_tags, first_alpha):
     return max(existing) if existing else max(first_alpha, max(numbers.values(), default=0) + 1)
 
 
+def tested_version(source, path):
+    record = json.loads(git("show", f"{source}:{path}"))
+    version = f"{record['version']}.{record['build']}"
+    if not re.fullmatch(r"[0-9]+(?:\.[0-9]+){3}", version):
+        raise SystemExit(f"Invalid Hearthstone version in {path}.")
+    return version
+
+
 def resolve():
     event = os.environ["GITHUB_EVENT_NAME"]
     ref = os.environ["GITHUB_REF"]
     tags = git("tag", "--list").splitlines()
-    manifest = json.loads(Path("release-manifest.json").read_text(encoding="utf-8"))
     preview = event == "push" and ref.startswith("refs/heads/preview/")
     publish = preview or os.environ.get("RELEASE_PUBLISH") == "true"
     if preview:
@@ -54,6 +61,7 @@ def resolve():
             raise SystemExit("Name the branch preview/<feature-slug>, for example preview/monster-hunt.")
         config_file = Path(".github/launcher-preview.json")
         config = json.loads(config_file.read_text(encoding="utf-8")) if config_file.exists() else {}
+        manifest = json.loads(git("show", "HEAD:release-manifest.json"))
         base = check_version(config.get("base_version", manifest["latest"]["version"]))
         first_alpha = config.get("first_alpha", 1)
         if type(first_alpha) is not int or first_alpha < 1:
@@ -71,7 +79,11 @@ def resolve():
     elif event == "workflow_dispatch":
         if publish and ref != "refs/heads/main":
             raise SystemExit("Stock releases can only be published from main.")
-        base = version = check_version(os.environ.get("RELEASE_VERSION") or manifest["latest"]["version"])
+        requested = os.environ.get("RELEASE_VERSION")
+        if not requested:
+            git("fetch", "--no-tags", f"https://github.com/{UPSTREAM}.git", "refs/heads/main")
+            requested = json.loads(git("show", "FETCH_HEAD:release-manifest.json"))["latest"]["version"]
+        base = version = check_version(requested)
         name = f"SoloStone {base} (Fork Launchers)"
         tag = f"launcher-v{base}"
         source_repo = UPSTREAM
@@ -93,10 +105,8 @@ def resolve():
     if tag in tags and git("rev-parse", f"refs/tags/{tag}^{{commit}}") != source:
         raise SystemExit(f"Release tag {tag} already points to a different commit.")
 
-    tested_client = json.loads(git("show", f"{source}:installer/tested-client.json"))
-    client_version = f"{tested_client['version']}.{tested_client['build']}"
-    if not re.fullmatch(r"[0-9]+(?:\.[0-9]+){3}", client_version):
-        raise SystemExit("Invalid Hearthstone version in the tested client record.")
+    client_version = tested_version(source, "installer/tested-client.json")
+    macos_client_version = tested_version(macos_source, "installer/tested-client.macos.json")
     return {
         "version": version,
         "name": name,
@@ -106,6 +116,7 @@ def resolve():
         "macos_source": macos_source,
         "macos_repo": macos_repo,
         "client_version": client_version,
+        "macos_client_version": macos_client_version,
         "prerelease": str(preview).lower(),
         "publish": str(publish).lower(),
     }

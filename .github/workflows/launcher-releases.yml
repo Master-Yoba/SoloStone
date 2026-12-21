@@ -8,10 +8,10 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Upstream version (e.g. 0.6.0). Blank uses the release manifest.'
+        description: 'Upstream version (e.g. 0.8.0). Blank uses upstream main release manifest.'
         type: string
       macos_revision:
-        description: 'Optional full SHA of a compatible macOS port in the fork.'
+        description: 'Legacy releases without macOS only. Full fork port SHA.'
         type: string
       publish:
         description: 'Publish the stock release. Clear to build artifacts only.'
@@ -38,6 +38,7 @@ jobs:
       source_repo: ${{ steps.plan.outputs.source_repo }}
       macos_source: ${{ steps.plan.outputs.macos_source }}
       macos_repo: ${{ steps.plan.outputs.macos_repo }}
+      macos_client_version: ${{ steps.plan.outputs.macos_client_version }}
       client_version: ${{ steps.plan.outputs.client_version }}
       prerelease: ${{ steps.plan.outputs.prerelease }}
       publish: ${{ steps.plan.outputs.publish }}
@@ -121,7 +122,7 @@ jobs:
       - name: Stage reference DLLs
         run: |
           set -euo pipefail
-          CLIENT_VER="${{ needs.plan.outputs.client_version }}"
+          CLIENT_VER="${{ needs.plan.outputs.macos_client_version }}"
           SRC="_ref-dlls/macos/${CLIENT_VER}/game"
           if [ ! -d "$SRC" ]; then
             echo "Missing reference folder: $SRC" >&2
@@ -150,24 +151,44 @@ jobs:
             SIGN_ARGS+=(--keychain "${{ steps.signing.outputs.keychain }}")
           fi
 
-          FIRST=1
+          # Each RID gets a fresh release plugin. Upstream removes its temporary build tree.
           for RID in osx-arm64 osx-x64; do
-            EXTRA=()
-            if [ "$FIRST" -eq 0 ]; then
-              EXTRA=(--skip-plugin-build)
-            fi
             python3 installer/build-macos.py \
               --out "$OUT/$RID" \
               --version "$VERSION" \
               --rid "$RID" \
               --repo "${{ needs.plan.outputs.macos_repo }}" \
               --loader-cache /tmp/ss-loader-cache \
-              --client-reference references/game \
               --dmg \
-              "${SIGN_ARGS[@]}" \
-              ${EXTRA[@]+"${EXTRA[@]}"}
+              "${SIGN_ARGS[@]}"
+
+            # The private repo contains managed references only. Upstream's optional
+            # --client-reference requires a complete game installation.
+            python3 - "$OUT/$RID/SoloStone.app/Contents/Resources/payload" <<'PY'
+          import hashlib
+          import json
+          import sys
+          from pathlib import Path
+
+          payload = Path(sys.argv[1])
+          refs = Path("references/game")
+          record = json.loads(Path("installer/tested-client.macos.json").read_text())
+          forbidden = set()
+          for client in (record, *record.get("alsoTested", [])):
+              forbidden.update(digest.lower() for digest in client["files"].values())
+          for required in ("Assembly-CSharp.dll", "blizzard.bgsclient.dll"):
+              if not (refs / required).is_file():
+                  sys.exit(f"Missing macOS reference: {required}")
+          for dll in refs.glob("*.dll"):
+              forbidden.add(hashlib.sha256(dll.read_bytes()).hexdigest())
+          if not (payload / "payload.json").is_file():
+              sys.exit(f"Missing payload manifest in {payload}")
+          for item in payload.rglob("*"):
+              if item.is_file() and hashlib.sha256(item.read_bytes()).hexdigest() in forbidden:
+                  sys.exit(f"Client file in macOS payload: {item}")
+          print(f"Checked {payload} against {len(forbidden)} client hashes")
+          PY
             cp "$OUT/$RID"/SoloStone-*.dmg "$DIST/"
-            FIRST=0
           done
 
           cd "$DIST"
@@ -420,6 +441,7 @@ jobs:
           RELEASE_NAME: ${{ needs.plan.outputs.name }}
           SOURCE_REVISION: ${{ needs.plan.outputs.source }}
           MACOS_REVISION: ${{ needs.plan.outputs.macos_source }}
+          MACOS_CLIENT_VERSION: ${{ needs.plan.outputs.macos_client_version }}
           CLIENT_VERSION: ${{ needs.plan.outputs.client_version }}
           PRERELEASE: ${{ needs.plan.outputs.prerelease }}
         run: |
@@ -446,7 +468,7 @@ jobs:
           (cd release && sha256sum "${files[@]}" > SHA256SUMS.txt)
 
           {
-            printf 'Built for Hearthstone `%s`.\n\n' "$CLIENT_VERSION"
+            printf 'Hearthstone versions: Windows/Linux `%s`, macOS `%s`.\n\n' "$CLIENT_VERSION" "$MACOS_CLIENT_VERSION"
             printf 'Windows and Linux source: `%s`.\n' "$SOURCE_REVISION"
             printf 'macOS source: `%s`.\n\n' "$MACOS_REVISION"
             printf '[Build and verification logs](%s/%s/actions/runs/%s)\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID"
