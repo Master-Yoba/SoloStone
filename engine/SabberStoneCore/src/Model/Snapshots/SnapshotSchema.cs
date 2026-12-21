@@ -66,7 +66,12 @@ namespace SabberStoneCore.Model.Snapshots
             .Concat(new[] { typeof(Tasks.SimpleTasks.RevealStackTask) })
             // The #481 ban-pool helper lives in the discovered Model namespace: append it (and its Groups enum) so
             // historical definition type IDs keep their numbers and pinned definitions keep decoding.
-            .Concat(new[] { typeof(GenerationBans), typeof(GenerationBans.Groups) }).ToArray();
+            .Concat(new[] { typeof(GenerationBans), typeof(GenerationBans.Groups) })
+            .Concat(new[] { typeof(Kettle.PowerHistoryCardSubSpell) })
+            // SpellburstTrigger is reachable from card definitions via RegisteredDefinitionTypes(): append it so
+            // historical definition type IDs keep their numbers and pinned definitions/goldens stay unchanged.
+            .Concat(new[] { typeof(Actions.SpellburstRules.SpellburstTrigger) })
+            .Concat(new[] { typeof(Actions.RunDeckMutation), typeof(Actions.RunDeckMutationKind) }).ToArray();
         private static readonly string[] Namespaces = {
             "SabberStoneCore.Model", "SabberStoneCore.Model.Entities", "SabberStoneCore.Model.Zones",
             "SabberStoneCore.Config", "SabberStoneCore.Enums", "SabberStoneCore.Enchants",
@@ -76,7 +81,8 @@ namespace SabberStoneCore.Model.Snapshots
         private static readonly ConcurrentDictionary<Type, FieldInfo[]> FieldCache = new ConcurrentDictionary<Type, FieldInfo[]>();
         private static readonly Type[] Types = typeof(Game).Assembly.GetTypes()
             // Installed meta metadata is not game state; preserve historical definition type IDs.
-            .Where(t => t != typeof(OfflinePoolPolicy.Meta) && !Extensions.Contains(t) && Namespaces.Contains(t.Namespace) && !t.IsDefined(typeof(CompilerGeneratedAttribute), false) &&
+            .Where(t => t != typeof(OfflinePoolPolicy.Meta) && t != typeof(CardDefinitionSet)
+                && !Extensions.Contains(t) && Namespaces.Contains(t.Namespace) && !t.IsDefined(typeof(CompilerGeneratedAttribute), false) &&
                 !t.Name.Contains("<") && !typeof(Delegate).IsAssignableFrom(t))
             .Concat(RegisteredDefinitionTypes())
             // Deliberately admitted cost state, outside the namespace-discovered schema.

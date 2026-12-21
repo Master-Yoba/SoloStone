@@ -69,6 +69,7 @@ namespace SabberStoneCore.Model
 		public bool Windfury { get; private set; }
 		public bool LifeSteal { get; private set; }
 		public bool Echo { get; private set; }
+		internal bool NonKeywordEcho => this[GameTag.NON_KEYWORD_ECHO] > 0;
 		public bool Rush { get; internal set; }
 		public bool CantBeTargetedBySpells { get; private set; }
 		public bool CantBeTargetedByHeroPowers => CantBeTargetedBySpells;
@@ -178,8 +179,7 @@ namespace SabberStoneCore.Model
 						case GameTag.SECRET:
 							IsSecret = true;
 							break;
-						// 1192 is the Sidequest tag.
-						case (GameTag)1192 when id == "TLC_EVENT_400":
+						case GameTag.SIDEQUEST when tag.TagValue != 0:
 						case GameTag.QUEST:
 							IsQuest = true;
 							break;
@@ -315,6 +315,14 @@ namespace SabberStoneCore.Model
 						needsTarget = true;
 						TargetingAvailabilityPredicate += TargetingPredicates.DragonInHand;
 						break;
+					case PlayReq.REQ_MANA_CRYSTAL:
+						needsTarget = true;
+						TargetingAvailabilityPredicate += TargetingPredicates.MinimumManaCrystals(requirement.Value);
+						break;
+					case PlayReq.REQ_TARGET_IF_AVAILABLE_AND_HAS_OVERLOADED_MANA:
+						needsTarget = true;
+						TargetingAvailabilityPredicate += TargetingPredicates.HasOverloadedMana;
+						break;
 					case PlayReq.REQ_TARGET_IF_AVAILABLE_AND_MINIMUM_FRIENDLY_MINIONS:
 						needsTarget = true;
 						TargetingAvailabilityPredicate += TargetingPredicates.MinimumFriendlyMinions(requirement.Value);
@@ -333,6 +341,9 @@ namespace SabberStoneCore.Model
 						break;
 					case PlayReq.REQ_NUM_MINION_SLOTS:
 						PlayAvailabilityPredicate += TargetingPredicates.ReqNumMinionSlots;
+						break;
+					case PlayReq.REQ_MINIMUM_CORPSES:
+						PlayAvailabilityPredicate += TargetingPredicates.ReqMinimumCorpses(requirement.Value);
 						break;
 					case PlayReq.REQ_MINIMUM_ENEMY_MINIONS:
 						PlayAvailabilityPredicate += TargetingPredicates.ReqMinimumEnemyMinions(requirement.Value);
@@ -363,8 +374,13 @@ namespace SabberStoneCore.Model
 					case PlayReq.REQ_MUST_PLAY_OTHER_CARD_FIRST:
 						PlayAvailabilityPredicate += (c, card) => false;
 						break;
-					//	REQ_STEADY_SHOT
-					//	REQ_MINION_OR_ENEMY_HERO	//	Steady Shot
+					case PlayReq.REQ_STEADY_SHOT:
+						needsTarget = true;
+						TargetingAvailabilityPredicate += TargetingPredicates.SteadyShotCanTarget;
+						break;
+					case PlayReq.REQ_MINION_OR_ENEMY_HERO:
+						AddTargetingPredicate(TargetingPredicates.ReqMinionOrEnemyHero);
+						break;
 					//	REQ_MINION_SLOT_OR_MANA_CRYSTAL_SLOT	//	Jade Blossom
 					case PlayReq.REQ_SECRET_ZONE_CAP_FOR_NON_SECRET:
 						PlayAvailabilityPredicate += TargetingPredicates.ReqSecretZoneCapForNonSecret;
@@ -538,6 +554,14 @@ namespace SabberStoneCore.Model
 					needsTarget = true;
 					TargetingAvailabilityPredicate += TargetingPredicates.DragonInHand;
 					break;
+				case PlayReq.REQ_MANA_CRYSTAL:
+					needsTarget = true;
+					TargetingAvailabilityPredicate += TargetingPredicates.MinimumManaCrystals(requirement.Value);
+					break;
+				case PlayReq.REQ_TARGET_IF_AVAILABLE_AND_HAS_OVERLOADED_MANA:
+					needsTarget = true;
+					TargetingAvailabilityPredicate += TargetingPredicates.HasOverloadedMana;
+					break;
 				case PlayReq.REQ_TARGET_IF_AVAILABLE_AND_MINIMUM_FRIENDLY_MINIONS:
 					needsTarget = true;
 					TargetingAvailabilityPredicate += TargetingPredicates.MinimumFriendlyMinions(requirement.Value);
@@ -556,6 +580,9 @@ namespace SabberStoneCore.Model
 					break;
 				case PlayReq.REQ_NUM_MINION_SLOTS:
 					PlayAvailabilityPredicate += TargetingPredicates.ReqNumMinionSlots;
+					break;
+				case PlayReq.REQ_MINIMUM_CORPSES:
+					PlayAvailabilityPredicate += TargetingPredicates.ReqMinimumCorpses(requirement.Value);
 					break;
 				case PlayReq.REQ_MINIMUM_ENEMY_MINIONS:
 					PlayAvailabilityPredicate += TargetingPredicates.ReqMinimumEnemyMinions(requirement.Value);
@@ -586,8 +613,13 @@ namespace SabberStoneCore.Model
 				case PlayReq.REQ_MUST_PLAY_OTHER_CARD_FIRST:
 					PlayAvailabilityPredicate += (c, card) => false;
 					break;
-				//	REQ_STEADY_SHOT
-				//	REQ_MINION_OR_ENEMY_HERO	//	Steady Shot
+				case PlayReq.REQ_STEADY_SHOT:
+					needsTarget = true;
+					TargetingAvailabilityPredicate += TargetingPredicates.SteadyShotCanTarget;
+					break;
+				case PlayReq.REQ_MINION_OR_ENEMY_HERO:
+					AddTargetingPredicate(TargetingPredicates.ReqMinionOrEnemyHero);
+					break;
 				//	REQ_MINION_SLOT_OR_MANA_CRYSTAL_SLOT	//	Jade Blossom
 				case PlayReq.REQ_SECRET_ZONE_CAP_FOR_NON_SECRET:
 					PlayAvailabilityPredicate += TargetingPredicates.ReqSecretZoneCapForNonSecret;
@@ -1176,6 +1208,17 @@ namespace SabberStoneCore.Model
 			clone.RefTags = new Dictionary<GameTag, int>(RefTags);
 			return clone;
 		}
+
+        internal Card WithBaseStats(int attack, int health, GameTag? extraTag = null, int extraValue = 0)
+        {
+            var result = Clone();
+            result.ATK = attack;
+            result.Health = health;
+            result.Tags[GameTag.ATK] = attack;
+            result.Tags[GameTag.HEALTH] = health;
+            if (extraTag.HasValue) result.Tags[extraTag.Value] = extraValue;
+            return result;
+        }
 
         internal Card WithVisibleBase(Card visible, Dictionary<GameTag, int> tags)
         {

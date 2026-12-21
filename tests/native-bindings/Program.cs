@@ -31,7 +31,7 @@ string artifactPlugin = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, 
 string pluginPath = candidatePlugin ?? (File.Exists(artifactPlugin) ? artifactPlugin : Path.Combine(root, "plugin/bin", configuration, "net48/HSNativeUIProbe.dll"));
 using var plugin = new PEReader(File.OpenRead(pluginPath));
 var pluginMetadata = plugin.GetMetadataReader();
-UnityRuntimeGuard.Check(root, pluginMetadata);
+UnityRuntimeGuard.Check(root, gameReferences, pluginMetadata);
 if (runtimeGuardOnly) return;
 using var game = new PEReader(File.OpenRead(Path.Combine(gameReferences, "Assembly-CSharp.dll")));
 using var engine = new PEReader(File.OpenRead(Path.Combine(Path.GetDirectoryName(pluginPath), "SabberStoneCore.dll")));
@@ -69,6 +69,20 @@ foreach (string pair in nativeAlternatives)
     if (!resolved) throw new Exception("Client " + clientLine + " cannot resolve " + string.Join(" ", columns));
 }
 Console.WriteLine("PASS " + clientLine + " exact alternatives (" + nativeAlternatives.Length + ")");
+
+var pageLocks = MethodSignature(gameMetadata, "CollectionPageDisplay", "UpdateCurrentPageCardLocks",
+    new[] { "Boolean" }, "Void", signatures);
+var showSimpleLock = MethodSignature(gameMetadata, "CollectionCardVisual", "ShowLock",
+    new[] { "LockType" }, "Void", signatures);
+var loadAllOptions = MethodSignature(gameMetadata, "LocalOptions", "LoadAllLines",
+    new[] { "String[]", "Boolean&" }, "Boolean", signatures);
+if (!Calls(game, gameMetadata, pageLocks).Contains(("CollectionCardVisual", "ShowLock"))
+    || !Calls(game, gameMetadata, showSimpleLock).Contains(("CollectionCardVisual", "ShowLock"))
+    || !Calls(game, gameMetadata, loadAllOptions).Contains(("LocalOptions", "LoadLine"))
+    || !Calls(game, gameMetadata, Method(gameMetadata, "CollectionDeckTray", "SaveCurrentDeck")).Contains(("CollectionDeckTray", "SaveDeck"))
+    || !Calls(game, gameMetadata, Method(gameMetadata, "CollectionDeckTray", "SaveDeck")).Contains(("CollectionDeck", "SendChanges"))
+    || !Calls(plugin, pluginMetadata, Method(pluginMetadata, "NativeUIProbe", "SaveLocalDraft")).Contains(("NativeUIProbe", "IsNameOnlyDraftSave")))
+    throw new Exception("Collection lock, local options, or Done save call path changed.");
 
 MethodSignature(gameMetadata, "Hearthstone.UI.PopupRoot", "ApplyPopupRendering", new[] { "UnityEngine.Transform",
     "System.Collections.Generic.HashSet`1<Hearthstone.UI.Core.IPopupRendering>", "System.Boolean", "System.Int32", "System.Boolean" },
@@ -400,11 +414,15 @@ var hooks = new[] {
     ("TutorialDeathKnightDeckBuilding", "SetTutorialSeen", "NativeUIProbe", "MarkDeathKnightTipSeen"),
     // #184: the collection's counterpart merge is the one place classic printings fold into owned Core reprints.
     ("CollectionManager", "FilterOutCardWithCoreOrWondersCounterparts", "NativeUIProbe", "MergeClassicReprints"),
+    ("CollectionCardVisual", "ShowLock", "NativeUIProbe", "ProjectCoreLockReason"),
+    ("LocalOptions", "LoadAllLines", "LocalOptionsRecovery", "SkipMalformedOptionLines"),
     ("Options", "GetBoolImpl", "LaneMute", "MuteBool"),
     ("Options", "GetFloatImpl", "LaneMute", "MuteFloat"),
     ("BoxDressingManager", "GetCurrentBoxDressing", "HubTheme", "CurrentDressing"),
     ("Box", "ShowEventBoxDressing", "HubTheme", "BeforeShow"),
     ("Box", "ShowEventBoxDressing", "HubTheme", "AfterShow"),
+    ("Box", "ApplyBoxDressingMaterials", "HubTheme", "BeforeApplyMaterials"),
+    ("Box", "ApplyBoxDressingMaterials", "HubTheme", "AfterApplyMaterials"),
     ("CollectionManager", "SendCreateDeck", "NativeUIProbe", "CreateLocalDraft"),
     ("CollectionManager", "OnDeckDeletedWhileOffline", "NativeUIProbe", "DeleteLocalDraft"),
     ("CollectionDeckTray", "DeleteEditingDeck", "NativeUIProbe", "PrepareEditingDeckDelete"),
@@ -413,6 +431,8 @@ var hooks = new[] {
     ("DeckOptionsMenu", "OnDeleteButtonConfirmationResponse", "NativeUIProbe", "ConfirmEditingDeckDelete"),
     ("CollectionDeckTray", "OnBackOutOfDeckContentsImpl", "NativeUIProbe", "PrepareDiscardDeck"),
     ("CollectionDeck", "SendChanges", "NativeUIProbe", "SaveLocalDraft"),
+    ("CollectionDeck", "SendDeckRenameChange", "NativeUIProbe", "LocalDeckRename"),
+    ("CollectionManagerDisplay", "UpdateSetFilters", "NativeUIProbe", "LocalDeckSetFilters"),
     ("DeckTrayReorderableContent", "StopDragToReorder", "NativeUIProbe", "ReorderLocalDrafts"),
     ("CollectionManager", "AddPendingDeckRename", "NativeUIProbe", "ReadOnly"),
     ("CollectionManager", "AddPendingDeckEdit", "NativeUIProbe", "ReadOnly"),
@@ -538,6 +558,7 @@ var hooks = new[] {
     ("EndGameScreen", "ContinueButtonPress_Common", "NativeRunModes", "EndScreenContinue"),
     ("GameState", "HasPetEndgame", "NativeRunModes", "NoPetEndgame"),
     ("AdventureConfig", "OnAdventureSceneAwake", "NativeRunModes", "AdventureSceneAwake"),
+    ("AdventureConfig", "ChangeSubSceneToSelectedAdventure", "NativeRunModes", "ChooseSelectedAdventure"),
     ("AdventureConfig", "ShouldDisplayAdventure", "NativeRunModes", "ShouldDisplayAdventure"),
     ("AdventureConfig", "CanPlayMode", "NativeRunModes", "CanPlayMode"),
     ("AdventureConfig", "GetAdventurePlayerShouldSee", "NativeRunModes", "AdventurePlayerShouldSee"),
@@ -555,7 +576,20 @@ var hooks = new[] {
     ("AdventureDungeonCrawlDisplay", "OnRetirePopupResponse", "NativeRunModes", "RetireAnswered"),
     ("RewardPopups", "ShowRewardsForAdventureUnlocks", "NativeRunModes", "AdventureUnlocks"),
     ("RewardUtils", "ShowReward", "NativeRunModes", "ScaleRunReward"),
-    ("AdventureDungeonCrawlDisplay", "OnRewardOptionSelected", "NativeRunModes", "RewardChosen")
+    ("AdventureDungeonCrawlDisplay", "OnRewardOptionSelected", "NativeRunModes", "RewardChosen"),
+    ("AdventureConfig", "SetSelectedAdventureMode", "NativeRunModes", "DropStaleMission"),
+    ("AdventureLocationSelectBook", "PlayButtonRelease", "NativeRunModes", "BookPlayMission"),
+    ("AdventureUtils", "IsAnomalyModeAvailable", "NativeRunModes", "AnomalyAvailable"),
+    ("EndGameScreen", "ShouldMakeUtilRequests", "NativeRunModes", "NoUtilRequests"),
+    ("AdventureUtils", "DisplayFirstChapterFreePopup", "NativeRunModes", "SuppressFreeChapterPopup"),
+    // Solo Brawls native Adventure shell (plugin/NativeAdventureShell.cs).
+    ("AdventureScene", "Awake", "NativeAdventureShell", "BeforeAdventureSceneAwake"),
+    ("AdventureDef", "Init", "NativeAdventureShell", "AfterAdventureDefInit"),
+    ("AdventureSubDef", "Init", "NativeAdventureShell", "AfterAdventureSubDefInit"),
+    ("AdventureDungeonCrawlDisplay", "InitializeFromGameSaveData", "NativeAdventureShell", "AfterDungeonCrawlInitSaveData"),
+    ("Actor", "UpdatePortraitTexture", "NativeAdventureShell", "ApplyBossPortraitFallback"),
+    // Synthetic hero skins: the DBF-load postfix that registers the CARD_HERO row for the collectible Elise skin.
+    ("GameDbfIndex", "PostProcessDbfLoad_CardHero", "NativeUIProbe", "EnsureSyntheticHeroSkins")
 };
 var failures = new List<string>();
 // Creation portrait (#119): the plugin reads the texture of an AssetHandle<Texture> by reflection (its assembly is not referenced).
@@ -639,8 +673,16 @@ foreach (var (typeName, methodName, patchType, patchName) in hooks)
     {
         ("CollectionManager", "FilterOutCardWithCoreOrWondersCounterparts") => MethodSignature(gameMetadata, typeName, methodName,
             new[] { "System.Collections.Generic.List`1<CollectibleCard>" }, "System.Void", qualifiedSignatures),
+        ("CollectionCardVisual", "ShowLock") => MethodSignature(gameMetadata, typeName, methodName,
+            new[] { "LockType", "String", "Boolean", "CollectionDeck" }, "Void", signatures),
         ("Options", "SetBool") => MethodSignature(gameMetadata, typeName, methodName,
             new[] { "Option", "System.Boolean" }, "System.Void", qualifiedSignatures),
+        ("CollectionDeck", "SendDeckRenameChange") => MethodSignature(gameMetadata, typeName, methodName,
+            new[] { "CollectionDeck", "System.Boolean", "PegasusShared.DeckType", "PegasusShared.DeckSourceType" },
+            "System.Void", qualifiedSignatures),
+        ("CollectionManagerDisplay", "UpdateSetFilters") => MethodSignature(gameMetadata, typeName, methodName,
+            new[] { "PegasusShared.FormatType", "System.Boolean", "System.Boolean", "System.Boolean" },
+            "System.Void", qualifiedSignatures),
         ("CraftingManager", "GetCardValue") => MethodSignature(gameMetadata, typeName, methodName,
             Variant(2, "String", "TAG_PREMIUM", "CardValueDbfRecord&"), "CardValue", signatures),
         ("CraftingManager", "CanCraftCardRightNow") => MethodSignature(gameMetadata, typeName, methodName,
@@ -663,6 +705,9 @@ foreach (var (typeName, methodName, patchType, patchName) in hooks)
             new[] { "String", "String", "Vector3", "Int32" }, "Void", signatures),
         ("AdventureConfig", "GetAdventurePlayerShouldSee") => MethodSignature(gameMetadata, typeName, methodName,
             Array.Empty<string>(), "AdventureDbId", signatures),
+        // Synthetic hero skins: the postfix patches the exact CardHero overload, so a new overload must not silently take it.
+        ("GameDbfIndex", "PostProcessDbfLoad_CardHero") => MethodSignature(gameMetadata, typeName, methodName,
+            new[] { "Dbf`1<CardHeroDbfRecord>" }, "Void", signatures),
         ("AdventureProgressMgr", "HasDefeatedScenario") => MethodSignature(gameMetadata, typeName, methodName,
             new[] { "Int32", "Boolean&" }, "Boolean", signatures),
         _ => Method(gameMetadata, typeName, methodName)
@@ -712,6 +757,7 @@ foreach (var (typeName, methodName, patchType, patchName) in hooks)
         {
             var field = Field(gameMetadata, typeName, name.Substring(3));
             bool readOnlyField = patchName == "ClassicHeroIcon" || patchName == "RestoreBadge" || patchName == "UpdateBadge"
+                || patchName == "ProjectCoreLockReason"
                 || patchName == "AfterMiniHandPress" || patchName == "ConfirmDeckEdit"
                 || (patchName == "BeforeExpandedHandHold" && name == "___m_dragging");
             expected = field.DecodeSignature(signatures, (object)null) + (readOnlyField ? "" : "&");
@@ -736,6 +782,25 @@ foreach (var (typeName, methodName, patchType, patchName) in hooks)
     if (patchSignature.ReturnType != "Boolean" && patchSignature.ReturnType != "Void")
         failures.Add(patchName + ": invalid patch return type " + patchSignature.ReturnType);
 }
+// Synthetic hero skins (league revival): AddRecord appends to the DBF's own record list only, and the by-card-id index
+// is what every lookup reads, so registration must also feed the index row and prove the lookup finds the synthetic id.
+MethodSignature(gameMetadata, "GameDbfIndex", "OnCardHeroAdded", new[] { "CardHeroDbfRecord" }, "Void", signatures);
+MethodSignature(gameMetadata, "GameUtils", "GetCardHeroRecordForCardId", new[] { "Int32" }, "CardHeroDbfRecord", signatures);
+if (Field(gameMetadata, "GameDbf", "CardHero").DecodeSignature(signatures, (object)null) != "Dbf`1<CardHeroDbfRecord>")
+    failures.Add("GameDbf.CardHero is no longer Dbf<CardHeroDbfRecord>: re-check the synthetic hero skin registration");
+var syntheticCalls = IlCalls.Calls(plugin.GetMethodBody(Method(pluginMetadata, "NativeUIProbe", "EnsureSyntheticHeroSkins")
+    .RelativeVirtualAddress).GetILBytes(), pluginMetadata);
+var cosmeticsSource = File.ReadAllText(Path.Combine(root, "plugin/NativeCosmetics.cs"));
+if (!syntheticCalls.Contains("GameDbfIndex.OnCardHeroAdded") || !syntheticCalls.Contains("GameUtils.GetCardHeroRecordForCardId")
+    || !cosmeticsSource.Contains("GameDbf.CardHero.AddRecord(record);", StringComparison.Ordinal))
+    failures.Add("Synthetic hero skins: registration must AddRecord, feed the by-card-id index and verify the lookup");
+// Fixed-hero idle tray: the hero-data update is a typed call on the display's nested public data class, so the member
+// is declared in the bindings manifest instead of a name-only run-time lookup the scan cannot resolve.
+MethodSignature(gameMetadata, "AdventureDungeonCrawlDisplay+PlayerHeroData", "UpdateHeroDataFromHeroCardDbId",
+    new[] { "System.Int32" }, "System.Void", qualifiedSignatures);
+if (!IlCalls.Calls(plugin.GetMethodBody(Method(pluginMetadata, "NativeAdventureShell", "AfterDungeonCrawlInitSaveData")
+    .RelativeVirtualAddress).GetILBytes(), pluginMetadata).Contains("PlayerHeroData.UpdateHeroDataFromHeroCardDbId"))
+    failures.Add("Fixed-hero idle tray must call PlayerHeroData.UpdateHeroDataFromHeroCardDbId typed, not by run-time name");
 // LaneWindow keeps background lanes rendering: Application.runInBackground must stay settable on the pinned Unity.
 using (var unityCore = new PEReader(File.OpenRead(Path.Combine(gameReferences, "UnityEngine.CoreModule.dll"))))
 {
@@ -1451,6 +1516,7 @@ if (Field(gameMetadata, "Box", "m_eventBoxDressingActive").DecodeSignature(signa
 MethodSignature(gameMetadata, "Box", "UpdateEventBoxDressingWithConfig", Array.Empty<string>(), "Void", signatures);
 MethodSignature(gameMetadata, "Box", "HideEventBoxDressing", Array.Empty<string>(), "Void", signatures);
 MethodSignature(gameMetadata, "Box", "ShowEventBoxDressing", Array.Empty<string>(), "Void", signatures);
+MethodSignature(gameMetadata, "Box", "ApplyBoxDressingMaterials", new[] { "BoxDressingMaterials" }, "Void", signatures);
 MethodSignature(gameMetadata, "BoxDressingManager", "GetCurrentBoxDressing", Array.Empty<string>(), "BoxDressingDbfRecord", signatures);
 MethodSignature(gameMetadata, "EventTimingManager", "get_HasReceivedEventTimingsFromServer", Array.Empty<string>(), "Boolean", signatures);
 MethodSignature(gameMetadata, "EventTimingManager", "set_HasReceivedEventTimingsFromServer", new[] { "Boolean" }, "Void", signatures);
@@ -1837,6 +1903,14 @@ foreach (var contract in new[] {
     ("AdventureConfig", "RemoveSubSceneIfOnTopOfStack", new[] { "Adventuresubscene" }, "Void"),
     ("AdventureConfig", "ChangeSubSceneToSelectedAdventure", Array.Empty<string>(), "Void"),
     ("AdventureConfig", "SetSelectedAdventureMode", new[] { "AdventureDbId", "AdventureModeDbId" }, "Void"),
+    ("AdventureConfig", "GetMission", Array.Empty<string>(), "ScenarioDbId"),
+    ("AdventureLocationSelectBook", "PlayButtonRelease", new[] { "UIEvent" }, "Void"),
+    ("AdventureUtils", "IsAnomalyModeAvailable", new[] { "AdventureDbId", "AdventureModeDbId", "WingDbId" }, "Boolean"),
+    ("AdventureUtils", "DisplayFirstChapterFreePopup", new[] { "ChapterPageData", "FirstChapterFreePopupCompleteCallback" }, "Void"),
+    ("FirstChapterFreePopupCompleteCallback", "Invoke", Array.Empty<string>(), "Void"),
+    ("EndGameScreen", "ShouldMakeUtilRequests", Array.Empty<string>(), "Boolean"),
+    ("AdventureConfig", "GetAdventureDataRecord", new[] { "AdventureDbId", "AdventureModeDbId" }, "AdventureDataDbfRecord"),
+    ("AdventureDataDbfRecord", "get_DungeonCrawlSelectChapter", Array.Empty<string>(), "Boolean"),
     ("AdventureConfig", "GetSelectedAdventure", Array.Empty<string>(), "AdventureDbId"),
     ("AdventureConfig", "GetSelectedMode", Array.Empty<string>(), "AdventureModeDbId"),
     ("AdventureConfig", "get_CurrentSubScene", Array.Empty<string>(), "Adventuresubscene"),
@@ -1879,7 +1953,13 @@ foreach (var contract in new[] {
     ("Reward", "Hide", new[] { "Boolean" }, "Void"),
     ("ScreenEffectsHandle", "StartEffect", new[] { "ScreenEffectParameters", "Action" }, "Void"),
     ("ScreenEffectsHandle", "StopEffect", new[] { "Action" }, "Void"),
-    ("DialogManager", "ShowPopup", new[] { "PopupInfo" }, "Void")
+    ("DialogManager", "ShowPopup", new[] { "PopupInfo" }, "Void"),
+    // Solo Brawls native Adventure shell (plugin/NativeAdventureShell.cs).
+    ("AdventureDef", "Init", new[] { "AdventureDbfRecord", "List`1<AdventureDataDbfRecord>" }, "Void"),
+    ("AdventureSubDef", "Init", new[] { "AdventureDataDbfRecord" }, "Void"),
+    ("DungeonCrawlBossKillCounter", "SetBossWins", new[] { "Int64" }, "Void"),
+    ("DungeonCrawlBossKillCounter", "SetRunWins", new[] { "Int64" }, "Void"),
+    ("DungeonCrawlBossKillCounter", "UpdateLayout", Array.Empty<string>(), "Void")
 }) try { MethodSignature(gameMetadata, contract.Item1, contract.Item2, contract.Item3, contract.Item4, signatures); }
 catch (Exception) { failures.Add("Dungeon Run: client contract changed: " + contract.Item1 + "." + contract.Item2); }
 foreach (var (owner, field, type) in new[] {
@@ -1955,6 +2035,12 @@ try
     // A scene reset straight onto the run screen (ResetSubScene with a subscene) empties the client's subscene back stack, and the
     // client reads that stack's top without a count when the game starts: the fight of a resumed run would never start. The
     // scene takes the client's own step from its chooser instead: the parameterless ResetSubScene, then ChangeSubScene.
+    if (Field(gameMetadata, "AdventureConfig", "m_SelectedMission").DecodeSignature(signatures, (object)null) != "ScenarioDbId")
+        failures.Add("AdventureConfig.m_SelectedMission must be a ScenarioDbId");
+    string runModeSource = File.ReadAllText(Path.Combine(root, "plugin/NativeRunModes.cs"));
+    foreach (string handler in new[] { "EndScreenShowing", "BookPlayMission", "NoUtilRequests", "SuppressFreeChapterPopup" })
+        if (!runModeSource.Contains("prefix: new HarmonyMethod(typeof(NativeRunModes), nameof(" + handler + "))"))
+            failures.Add("Offline adventure hook must be installed as a prefix: " + handler);
     MemberReferenceSignature(pluginMetadata, "AdventureConfig", "ResetSubScene", Array.Empty<string>(), "Void", signatures);
     MemberReferenceSignature(pluginMetadata, "AdventureConfig", "ChangeSubScene", new[] { "Adventuresubscene", "Boolean" }, "Void", signatures);
     var awake = Body(Method(pluginMetadata, "NativeRunModes", "AdventureSceneAwake"));
