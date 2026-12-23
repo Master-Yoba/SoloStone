@@ -53,20 +53,30 @@ def resolve():
     event = os.environ["GITHUB_EVENT_NAME"]
     ref = os.environ["GITHUB_REF"]
     tags = git("tag", "--list").splitlines()
-    preview = event == "push" and ref.startswith("refs/heads/preview/")
-    publish = preview or os.environ.get("RELEASE_PUBLISH") == "true"
+    preview_branch = os.environ.get("RELEASE_PREVIEW_BRANCH", "").strip() if event == "workflow_dispatch" else ""
+    push_preview = event == "push" and ref.startswith("refs/heads/preview/")
+    preview = push_preview or bool(preview_branch)
+    publish = push_preview or os.environ.get("RELEASE_PUBLISH") == "true"
     if preview:
-        feature = ref.removeprefix("refs/heads/preview/")
+        if push_preview:
+            feature = ref.removeprefix("refs/heads/preview/")
+            source = git("rev-parse", "HEAD")
+        else:
+            if publish and ref != "refs/heads/main":
+                raise SystemExit("Dispatched preview releases can only be published from main.")
+            branch = preview_branch.removeprefix("refs/heads/")
+            git("fetch", "--no-tags", f"https://github.com/{FORK}.git", f"refs/heads/{branch}")
+            source = git("rev-parse", "FETCH_HEAD^{commit}")
+            slug_override = os.environ.get("RELEASE_PREVIEW_SLUG", "").strip()
+            feature = slug_override or branch.removeprefix("preview/").removeprefix("feature/")
         if not FEATURE.fullmatch(feature):
-            raise SystemExit("Name the branch preview/<feature-slug>, for example preview/monster-hunt.")
-        config_file = Path(".github/launcher-preview.json")
-        config = json.loads(config_file.read_text(encoding="utf-8")) if config_file.exists() else {}
-        manifest = json.loads(git("show", "HEAD:release-manifest.json"))
+            raise SystemExit("Name the branch preview/<feature-slug> or supply preview_slug, for example duels.")
+        config = json.loads(git("show", f"{source}:.github/launcher-preview.json")) if contains(source, ".github/launcher-preview.json") else {}
+        manifest = json.loads(git("show", f"{source}:release-manifest.json"))
         base = check_version(config.get("base_version", manifest["latest"]["version"]))
         first_alpha = config.get("first_alpha", 1)
         if type(first_alpha) is not int or first_alpha < 1:
             raise SystemExit("first_alpha must be a positive integer.")
-        source = git("rev-parse", "HEAD")
         source_tags = git("tag", "--points-at", source).splitlines()
         alpha = preview_number(base, feature, tags, source_tags, first_alpha)
         version = f"{base}-{feature}-alpha{alpha}"

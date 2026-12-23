@@ -10,7 +10,13 @@ Windows and Linux check out the matching `v<version>` tag from upstream. macOS u
 
 ## Preview releases
 
-Start from updated fork `main` or merge it into an existing preview before pushing. Use a fork-only branch named `preview/<feature-slug>` containing the feature, macOS launcher support, and this workflow. Pushes build all platforms automatically and publish a prerelease after verifying the package checksums. The upstream PR can keep its own feature branch.
+### Option 1 — Dispatch from `main` (clean preview branches, recommended)
+
+Push any clean feature branch to the fork (e.g. `git push fork feature/duels-m5-native-ui:preview/duels`) — no fork-only workflow files or merge commits are needed on the preview branch. Then open **Actions → Fork Launcher Releases → Run workflow** on `main` and set **Preview branch** to `preview/duels` (or run `gh workflow run launcher-releases.yml -R Master-Yoba/SoloStone -f preview_branch=preview/duels`). Optionally set **Preview slug** to override the release tag slug (e.g. `duels`), or clear **Publish** for an artifacts-only run.
+
+### Option 2 — Auto-build on push to `preview/*`
+
+If a `preview/<feature-slug>` branch also carries this workflow (merged from fork `main`), pushes to it build all platforms automatically and publish a prerelease after verifying the package checksums. The upstream PR can keep its own feature branch.
 
 A preview defaults to the upstream version in its release manifest and Alpha 1. To pin the base or continue an existing sequence, add `.github/launcher-preview.json` on that preview branch:
 

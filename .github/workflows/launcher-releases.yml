@@ -1,5 +1,5 @@
 name: Fork Launcher Releases
-run-name: ${{ github.event_name == 'push' && format('Launcher preview · {0} · {1}', github.ref_name, github.sha) || format('Stock launchers · {0}', inputs.version || 'current release') }}
+run-name: ${{ github.event_name == 'push' && format('Launcher preview · {0} · {1}', github.ref_name, github.sha) || (inputs.preview_branch != '' && format('Launcher preview · {0}', inputs.preview_branch) || format('Stock launchers · {0}', inputs.version || 'current release')) }}
 
 on:
   push:
@@ -7,19 +7,25 @@ on:
       - 'preview/**'
   workflow_dispatch:
     inputs:
+      preview_branch:
+        description: 'Preview branch on this fork to build from main (e.g. preview/duels). Leave blank for a stock release.'
+        type: string
+      preview_slug:
+        description: 'Optional preview feature slug (e.g. duels). Defaults to the branch suffix after preview/ or feature/.'
+        type: string
       version:
-        description: 'Upstream version (e.g. 0.8.0). Blank uses upstream main release manifest.'
+        description: 'Stock release version (e.g. 0.8.0). Blank uses upstream main release manifest. Ignored when preview_branch is set.'
         type: string
       macos_revision:
         description: 'Legacy releases without macOS only. Full fork port SHA.'
         type: string
       publish:
-        description: 'Publish the stock release. Clear to build artifacts only.'
+        description: 'Publish the release. Clear to build artifacts only.'
         type: boolean
         default: true
 
 concurrency:
-  group: launcher-release-${{ github.ref }}
+  group: launcher-release-${{ inputs.preview_branch || github.ref }}
   queue: max
 
 permissions:
@@ -50,6 +56,8 @@ jobs:
       - name: Resolve release version and source revisions
         id: plan
         env:
+          RELEASE_PREVIEW_BRANCH: ${{ inputs.preview_branch }}
+          RELEASE_PREVIEW_SLUG: ${{ inputs.preview_slug }}
           RELEASE_VERSION: ${{ inputs.version }}
           RELEASE_MACOS_REVISION: ${{ inputs.macos_revision }}
           RELEASE_PUBLISH: ${{ inputs.publish }}
