@@ -25,6 +25,7 @@ internal static class NativeDuelsDeck
     private static Action onCancelled;
     private static string activeHero;
     private static string activeClass;
+    private static string activeHeroPower;
     private static string activeSignature;
     private static HashSet<string> eligibleCards;
     private static int[] legalSetIds = Array.Empty<int>();
@@ -62,6 +63,14 @@ internal static class NativeDuelsDeck
             TryPatch(harmony, typeof(DeckRuleset), method, postfix: nameof(DuelsDeckSize));
         foreach (string method in new[] { "GetMaximumDeckSize", "GetMinimumDeckSize" })
             TryPatch(harmony, typeof(DeckRule_DeckSize), method, postfix: nameof(DuelsDeckSize));
+        TryPatch(harmony, typeof(DeckRuleset), "GetMaxCopiesOfCardAllowed", postfix: nameof(DuelsSingletonMaxCopies),
+            args: new[] { typeof(EntityDef), typeof(CollectionDeck) });
+        TryPatch(harmony, typeof(DeckRule_CountCopiesOfEachCard), "GetMaxCopiesInDeck", postfix: nameof(DuelsSingletonMaxCopiesInDeck),
+            args: new[] { typeof(string), typeof(CollectionDeck), typeof(bool) });
+        TryPatch(harmony, typeof(CollectionDeckBoxVisual), "CanShowInvalidCardCountIndicator", postfix: nameof(HideTempDeckInvalidIndicator),
+            args: Type.EmptyTypes);
+        TryPatch(harmony, typeof(CollectionDeckInfo), "SetupHeroPowerForHero", prefix: nameof(OverrideDuelsDeckInfoHeroPower),
+            args: new[] { typeof(string), typeof(string), typeof(TAG_PREMIUM) });
 
         TryPatch(harmony, typeof(GameUtils), "IsWildCard", postfix: nameof(AdmitNotWild), args: new[] { typeof(EntityDef) });
         TryPatch(harmony, typeof(GameUtils), "IsCardRotated", postfix: nameof(AdmitNotWild), args: new[] { typeof(EntityDef), typeof(DateTime) });
@@ -77,12 +86,13 @@ internal static class NativeDuelsDeck
 
     internal static bool IsTempDeck(CollectionDeck deck) => deck != null && deck.ID == TempDeckId;
 
-    internal static void Open(string heroId, string heroClass, string signatureTreasure, int startingDeckSize,
+    internal static void Open(string heroId, string heroClass, string heroPowerId, string signatureTreasure, int startingDeckSize,
         IEnumerable<string> legalCardIds, IEnumerable<int> seasonSets,
         Action<IReadOnlyList<string>> confirmed, Action cancelled)
     {
         activeHero = heroId;
         activeClass = heroClass;
+        activeHeroPower = heroPowerId;
         activeSignature = signatureTreasure;
         requiredDeckSize = startingDeckSize > 0 ? startingDeckSize : 15;
         eligibleCards = new HashSet<string>(legalCardIds ?? Enumerable.Empty<string>(), StringComparer.Ordinal);
@@ -219,12 +229,16 @@ internal static class NativeDuelsDeck
             if (box == null) return;
             box.SetDeckID(TempDeckId);
             box.SetDeckName("Duels Deck");
+            AccessTools.Method(typeof(CollectionDeckBoxVisual), "UpdateInvalidCardCountIndicator")?.Invoke(box, null);
+            var indicator = AccessTools.Field(typeof(CollectionDeckBoxVisual), "m_invalidCardCountIndicator")?.GetValue(box) as UnityEngine.GameObject;
+            if (indicator != null) indicator.SetActive(false);
             foreach (var r in box.GetComponentsInChildren<UnityEngine.Renderer>(true))
             {
                 string what = (r.name + " " + (r.sharedMaterial == null ? "" : r.sharedMaterial.name)).ToLowerInvariant();
                 if (what.Contains("portrait") || what.Contains("hero") || what.Contains("legendary") || what.Contains("golden"))
                     r.enabled = false;
             }
+            tray.GetCardsContent()?.TriggerCardCountUpdate();
         }
         catch (Exception error) { log?.LogWarning("DUELS deck plate update skipped: " + error.Message); }
     }
@@ -338,10 +352,36 @@ internal static class NativeDuelsDeck
             __result = Math.Max(0, __result - 1);
     }
 
-    private static void DuelsDeckSize(ref int __result)
+    private static void DuelsDeckSize(CollectionDeck __0, ref int __result)
     {
         if (!StepActive) return;
+        if (__0 != null && !IsTempDeck(__0)) return;
         __result = requiredDeckSize + (string.IsNullOrEmpty(activeSignature) ? 0 : 1);
+    }
+
+    [HarmonyPriority(Priority.Last)]
+    private static void DuelsSingletonMaxCopies(CollectionDeck __1, ref int __result)
+    {
+        if (StepActive && IsTempDeck(__1)) __result = 1;
+    }
+
+    [HarmonyPriority(Priority.Last)]
+    private static void DuelsSingletonMaxCopiesInDeck(CollectionDeck __1, ref int __result)
+    {
+        if (StepActive && IsTempDeck(__1)) __result = 1;
+    }
+
+    [HarmonyPriority(Priority.Last)]
+    private static void HideTempDeckInvalidIndicator(CollectionDeckBoxVisual __instance, ref bool __result)
+    {
+        if (StepActive && __instance != null && IsTempDeck(__instance.GetCollectionDeck()))
+            __result = false;
+    }
+
+    private static void OverrideDuelsDeckInfoHeroPower(ref string __1)
+    {
+        if (StepActive && !string.IsNullOrEmpty(activeHeroPower) && IsTempDeck(CollectionManager.Get()?.GetEditedDeck()))
+            __1 = activeHeroPower;
     }
 
     [HarmonyPriority(Priority.Last)]

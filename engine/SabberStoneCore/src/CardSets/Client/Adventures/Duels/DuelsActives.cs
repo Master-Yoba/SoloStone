@@ -109,8 +109,7 @@ namespace SabberStoneCore.CardSets.Client.Adventures.Duels
             });
 
             // Ancient Reflections (4): Choose a minion. Fill your board with 1/1 copies of it.
-            register(65767, "PVPDR_SCH_Active21e1", card => DuelsCards.Enchant(card,
-                new Effect(GameTag.ATK, EffectOperator.SET, 1), new Effect(GameTag.HEALTH, EffectOperator.SET, 1)));
+            register(65767, "PVPDR_SCH_Active21e1", card => DuelsCards.Enchant(card, Effects.SetAttack(1), Effects.SetMaxHealth(1)));
             register(65766, "PVPDR_SCH_Active21", card => {
                 card.SetPlayRequirements(new Dictionary<PlayReq, int> {
                     { PlayReq.REQ_TARGET_TO_PLAY, 0 }, { PlayReq.REQ_MINION_TARGET, 0 }
@@ -164,15 +163,14 @@ namespace SabberStoneCore.CardSets.Client.Adventures.Duels
                 }, null, 0, false);
             });
 
-            // Greedy Pickaxe (4, 3/2 weapon): After your hero attacks, gain an empty Mana Crystal.
+            // Greedy Pickaxe (4, 2/2 weapon): After your hero attacks, gain an empty Mana Crystal.
+            // ManaCrystalEmptyTask raises the maximum and spends the new crystal, so the available Mana is unchanged.
             register(65936, "PVPDR_SCH_Active27", card => {
                 card.Power = new Power {
                     Trigger = new Trigger(TriggerType.AFTER_ATTACK) {
                         TriggerSource = TriggerSource.HERO,
                         OwnerCondition = new SelfCondition(p => p == p.Controller.Hero?.Weapon),
-                        SingleTask = new CustomTask((g, c, s, t, stack) => {
-                            if (c.BaseMana < 10) c.BaseMana += 1;
-                        })
+                        SingleTask = new ManaCrystalEmptyTask(1)
                     }
                 };
                 DuelsCards.Plain(card);
@@ -243,8 +241,10 @@ namespace SabberStoneCore.CardSets.Client.Adventures.Duels
                     PowerTask = new CustomTask((g, c, s, t, stack) => {
                         Generic.Draw(c); Generic.Draw(c);
                         Generic.Draw(c.Opponent); Generic.Draw(c.Opponent);
-                        if (c.BaseMana < 10) c.BaseMana += 1;
-                        if (c.Opponent.BaseMana < 10) c.Opponent.BaseMana += 1;
+                        // "Gain a Mana Crystal" (no "empty") is a filled crystal: raise the maximum up to the
+                        // cap and refill a spent crystal past it, for both players.
+                        Generic.ChangeManaCrystal(c, 1, true);
+                        Generic.ChangeManaCrystal(c.Opponent, 1, true);
                     })
                 };
                 DuelsCards.Plain(card);
@@ -258,7 +258,7 @@ namespace SabberStoneCore.CardSets.Client.Adventures.Duels
                         TriggerSource = TriggerSource.ALL_MINIONS,
                         OwnerCondition = new SelfCondition(p => p == p.Controller.Hero?.Weapon),
                         SingleTask = new CustomTask((g, c, s, t, stack) => {
-                            if (g.CurrentEventData?.EventSource is Minion dead && dead.Card.Deathrattle
+                            if (g.CurrentEventData?.EventSource is Minion dead && dead.HasDeathrattle
                                 && s is Weapon w && w == c.Hero?.Weapon)
                             {
                                 DuelsCards.ApplyEnchant(g, "PVPDR_SCH_Active59e", s, w);
