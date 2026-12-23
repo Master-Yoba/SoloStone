@@ -2,11 +2,10 @@ using System.Reflection;
 using System.Xml.Serialization;
 using SabberStoneCore.Model;
 
-if (args.SequenceEqual(new[] { "--duels-save" }))
+if (args.SequenceEqual(new[] { "--wild-printings-only" }))
 {
-    NpcWorldJson.Parser = text => MiniJSON.Json.Deserialize(text);
-    var dir = Directory.CreateTempSubdirectory();
-    try { RunProfileChecks.DuelsSave(dir.FullName); } finally { dir.Delete(true); }
+    ReviewRegressions.WildPrintings();
+    Console.WriteLine("PASS Wild Hall of Fame availability and reprint limits");
     return;
 }
 

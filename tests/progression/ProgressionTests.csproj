@@ -53,7 +53,6 @@
     <EmbeddedResource Include="../runs/fixtures/chapter-test-v1.json" LogicalName="SoloStone.Runs.chapter-test-v1.json" />
     <Compile Include="../../plugin/Npc/EncounterSpec.cs" Link="EncounterSpec.cs" />
     <Compile Include="../../plugin/Npc/World/NpcWorldJson.cs" Link="NpcWorldJson.cs" />
-    <None Include="../../data/runs/duels/duels-s0-v1.json" Link="runs/duels-s0-v1.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../runs/fixtures/complete-run.json" Link="runs/complete-run.json" CopyToOutputDirectory="PreserveNewest" />
     <EmbeddedResource Include="../../data/runs/rewards-v1.json" LogicalName="SoloStone.RunRewards.rewards-v1.json" />
   </ItemGroup>
