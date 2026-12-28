@@ -83,12 +83,13 @@ internal static partial class MonsterHuntHeroesProof
         Check(player.Hero.Armor == 10 && player.DeckZone.Count == deck, "Iron Hide grants five Armor and draws nothing");
         PlayCard(game, player, player.HandZone.Single(c => c.Card.Id == "EX1_606"));
         Check(player.Hero.Armor == 15 && player.DeckZone.Count == deck - 1, "Shield Block grants five Armor and draws one");
-        PlayCard(game, player, player.HandZone.Single(c => c.Card.Id == "KAR_091"));
-        Check(player.Hero.Armor == 19 && player.BoardZone.Last().Card.Cost == 4, "Ironforge Portal grants four Armor and summons a four-cost minion");
         var horror = (Minion)player.HandZone.Single(c => c.Card.Id == "OG_337");
         PlayCard(game, player, horror);
         Check(horror.Health == horror.Card.Health + 2 && horror.HasTaunt && HasAttachment(horror, "OG_337e"),
             "Cyclopian Horror's health counts opposing minions and ignores the Cannon");
+        // Cast Ironforge Portal after Cyclopian Horror so random 4-cost Wild summons (e.g. SCH_126) cannot rewrite Horror's Battlecry/Taunt.
+        PlayCard(game, player, player.HandZone.Single(c => c.Card.Id == "KAR_091"));
+        Check(player.Hero.Armor == 19 && player.BoardZone.Last().Card.Cost == 4, "Ironforge Portal grants four Armor and summons a four-cost minion");
         Console.WriteLine("PASS M7 mechanic UNG_108 UNG_108e UNG_923 EX1_606 KAR_091 OG_337 OG_337e: Armor arithmetic, a real draw, eligible summon, and opposing board counts");
     }
 

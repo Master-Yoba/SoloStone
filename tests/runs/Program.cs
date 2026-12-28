@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using SabberStoneCore.Actions;
 using SabberStoneCore.Config;
 using SabberStoneCore.Enums;
 using SabberStoneCore.Model.Entities;
@@ -56,6 +57,7 @@ internal static class Program
         NpcWorldJson.Parser = text => MiniJSON.Json.Deserialize(text);
         var shipped = ShippedDefinitions();
         ReleaseAdmission();
+        HeistProgressChecks.Run(shipped.Single(d => d.Id == HeistCatalog.Id), Check);
         RewardTable(shipped);
         DungeonRunDraft(shipped.Single(d => d.Id == "loot"));
         CurrentPrintings(shipped);
@@ -63,11 +65,16 @@ internal static class Program
         ClassPoolBundles();
         SaveDataProjection();
         PhysicalSlots();
+        RunUpgradesSurviveMulligan();
+        TeaTimeOpeningDraws();
         BossWeights();
         MonsterHuntFrameworkRules();
         LeagueRevivalRunRules(shipped.Single(d => d.Id == "loe-revival"));
+        BlackrockCrashRunRules(shipped.Single(d => d.Id == "blackrock-crash"));
         ChapterRouting(shipped);
         ChooserRouting(shipped);
+        DuelsSeason0Rules();
+        DuelsOpponentsAndMatchmakerRules();
         ParserRejects();
         Console.WriteLine("PASS runs (" + checks + " checks)");
         return 0;
@@ -96,6 +103,12 @@ internal static class Program
         var heist = engines["dalaran-heist"];
         Check(heist.Definition.Boss("dala-boss-75h").Source == "https://hearthstone.wiki.gg/wiki/Commander_Bolan",
             "embedded Bolan deck attributes its wiki source");
+        var tombs = engines["tombs-of-terror"];
+        Check(tombs.Definition.Client.BossCardBack == 178 && tombs.Definition.Client.HeroicBossCardBack == 179
+            && tombs.Definition.Client.BossCardBackFor(RunDifficulty.Normal) == 178
+            && tombs.Definition.Client.BossCardBackFor(RunDifficulty.Heroic) == 179,
+            "tombs: bosses use Titanic Tasks (178), Heroic bosses Tomb Invader (179)");
+        HeistProgressChecks.CheckLoadouts(heist.Admission, Check);
         var powers = new[] {
             ("MAGE", "CS2_034", "HERO_08bp"), ("WARRIOR", "CS2_102", "HERO_01bp"), ("PRIEST", "CS1h_001", "HERO_09bp"),
             ("PALADIN", "CS2_101", "HERO_04bp"), ("DRUID", "CS2_017", "HERO_06bp"), ("HUNTER", "DS1h_292", "HERO_05bp"),
@@ -128,6 +141,11 @@ internal static class Program
             definitions.Add(definition);
             Check(Path.GetFileName(file) == definition.Id + "-v" + definition.Version + ".json", file + ": file name is <id>-v<version>.json");
             if (definition.Id == "loot") Check(definition.Client.BossCardBack == 119, "loot: bosses use the Candle King card back (119)");
+            if (definition.Id == "dalaran-heist")
+                Check(definition.Client.BossCardBack == 168 && definition.Client.HeroicBossCardBack == 169
+                    && definition.Client.BossCardBackFor(RunDifficulty.Normal) == 168
+                    && definition.Client.BossCardBackFor(RunDifficulty.Heroic) == 169,
+                    "heist: bosses use Prize of Shadows (168), Heroic bosses Got Away with It! (169)");
 
             var ids = definition.Classes.SelectMany(c => c.AllCards())
                 .Concat(definition.Bosses.SelectMany(b => b.AllCards().Concat(b.Deck).Concat(b.HeroicDeck)))
@@ -308,6 +326,12 @@ internal static class Program
             && gil.Classes.All(c => c.Deck.Count == 10 && c.Hero != null), "gil: 4 Monster Hunt guest heroes");
         Check(gil.Bosses.Count == 46 && gil.Buckets.Count == 44 && gil.LockedTreasures.Count == 9,
             "gil: 46 bosses, 44 buckets, and 9 locked boss-drop treasures");
+        // Pillage the Fallen (GILA_607) equips a random weapon whenever one is destroyed; only heroes whose
+        // buckets or decks can hold weapons (Darius, Tess) may be offered it. Shaw and Toki have no weapons.
+        Check(gil.PassiveTreasuresFor("WARRIOR").Contains("GILA_607") && gil.PassiveTreasuresFor("ROGUE").Contains("GILA_607"),
+            "gil: the weapon heroes Darius and Tess can still be offered Pillage the Fallen");
+        Check(!gil.PassiveTreasuresFor("HUNTER").Contains("GILA_607") && !gil.PassiveTreasuresFor("MAGE").Contains("GILA_607"),
+            "gil: the weaponless heroes Shaw and Toki are never offered Pillage the Fallen");
         Check(gil.Boss("face-collector").MirrorsPlayerDeck
             && gil.Boss("captain-shivers").StartingWeapon == "LOOT_542"
             && gil.Boss("the-scarecrow").StartingWeapon == "GILA_BOSS_33t",
@@ -532,6 +556,19 @@ internal static class Program
     {
         const string cthun = "OG_280", potion = "LOOTA_800";
         var engine = new RunEngine(RunAdmission.Evaluate(loot, Playable, Labelled, RunClassCards.ClassCards));
+        var staged = engine.Start("MAGE", "HERO_08", 8);
+        engine.AdvanceForTest(staged, 2, null, null);
+        Check(staged.NextBoss == "candlebeard", "seed 8 draws Candlebeard in round 2");
+        bool rejected = false;
+        try { engine.AdvanceForTest(staged.Clone(), 3, "candlebeard", null); }
+        catch (InvalidOperationException error) when (error.Message.Contains("run history")) { rejected = true; }
+        Check(rejected, "staging round 3 rejects Candlebeard after defeating him in round 2");
+        var overrideRun = staged.Clone();
+        engine.AdvanceForTest(staged, 3, null, null);
+        engine.AdvanceForTest(overrideRun, 3, staged.NextBoss, null);
+        Check(overrideRun.NextBoss == staged.NextBoss && overrideRun.BossesFought.SequenceEqual(staged.BossesFought),
+            "staging accepts the eligible boss drawn for round 3");
+
         var cults = loot.Buckets.Where(b => b.GuaranteedCard != null).ToList();
         Check(cults.Select(b => b.Class).SequenceEqual(new[] { "DRUID", "PRIEST", "ROGUE", "WARLOCK" })
             && cults.All(b => b.GuaranteedCard == cthun && b.ChosenWeight == 5 && engine.Admission.Buckets.Contains(b.Id)),
@@ -965,12 +1002,178 @@ internal static class Program
             "decision snapshot preserves physical slots and typed edit journal");
     }
 
+    private static void RunUpgradesSurviveMulligan()
+    {
+        var yeti = Find("CS2_182");
+        var fireball = Find("CS2_029");
+        var game = new EngineGame(new GameConfig {
+            Player1HeroClass = CardClass.MAGE, Player2HeroClass = CardClass.PRIEST,
+            Player1Deck = new[] { fireball, yeti }.Concat(Enumerable.Repeat(Find("CS2_231"), 6)).ToList(),
+            Player2Deck = new List<EngineCard>(), Player2SkipOpeningDraws = true,
+            Player1RunSlotIds = Enumerable.Range(1, 8).ToArray(),
+            Player1RunEnchantments = new[] { new[] { "DALA_914e" }, new[] { "DALA_905e", "DALA_908e", "DALA_913e" } }
+                .Concat(Enumerable.Repeat(Array.Empty<string>(), 6)).ToArray(),
+            StartPlayer = 1, ForceFirstPlayer = true, Shuffle = false, SkipCoin = true, SkipMulligan = false, History = false,
+        });
+        game.StartGame();
+        var owner = game.Player1;
+        var story = (Minion)owner.HandZone.Single(card => RunDeckRules.Slot(owner, card) == 2);
+        var discount = owner.HandZone.Single(card => RunDeckRules.Slot(owner, card) == 1);
+        Check(owner.HandZone[0] == story, "Right Hand Man prioritizes the marked physical card in the deal");
+
+        Check(Generic.ChoiceMulligan(owner, owner.Choice.Choices.Except(new[] { story.Id, discount.Id }).ToList()),
+            "mulligan the two cards with saved cost upgrades");
+        Check(story.Zone == owner.DeckZone && discount.Zone == owner.DeckZone, "the cards go back into the deck");
+        Generic.Draw(owner, story);
+        Generic.Draw(owner, discount);
+        Check(story.Zone == owner.HandZone && story.Cost == yeti.Cost + 2
+            && story.AttackDamage == yeti.ATK + 6 && story.Health == yeti.Health + 6,
+            "Tell a Story and Tall Tales are applied once and keep their stats and cost on redraw");
+        Check(discount.Zone == owner.HandZone && discount.Cost == fireball.Cost - 3,
+            "The Upper Hand keeps its cost reduction on redraw");
+        Check(RunDeckRules.EditsOf(owner).Count == 0, "redraw adds no new run edits");
+    }
+
+    // Tea Time (ULDA_504, "gain 4 Mana Crystals and draw 2 extra cards for the next boss only"): the Mulligan
+    // choice keeps the normal cardinality (3 for the first player), the bonus cards are dealt after Mulligan
+    // resolves with the ordinary draw machinery, and the Tea Time snapshot fields survive a round trip even when
+    // they are the only run-setup fields set.
+    private static void TeaTimeOpeningDraws()
+    {
+        RunGameConfig(out var game, out var config, extraDraws: 2);
+        game.StartGame();
+        Check(game.Step == Step.BEGIN_MULLIGAN, "StartGame stops at the Mulligan");
+        Check(game.Player1.Choice.Choices.Count == 3 && game.Player1.HandZone.Count == 3,
+            "the Mulligan choice is the normal 3 cards (not 3 + Tea Time bonus)");
+        Check(game.Player1.BaseMana == 4, "the 4 Tea Time mana crystals are already set");
+        Check(Generic.ChoiceMulligan(game.Player1, game.Player1.Choice.Choices.ToList())
+            && Generic.ChoiceMulligan(game.Player2, game.Player2.Choice.Choices.ToList()),
+            "both players keep their whole Mulligan hand");
+        game.MainBegin();
+        Check(game.Player1.HandZone.Count == 6 && game.Player1.BaseMana == 5 && game.Player2.HandZone.Count == 4,
+            "after Mulligan and the Turn 1 draw: 3 opening + 2 Tea Time bonus + 1 turn draw, and 4 bonus crystals + 1 Turn 1 crystal");
+
+        // The Tea Time fields serialize through the ordinary GameConfig graph (snapshot stays at format version 6
+        // with no duplicate run-setup extension) even when no other run-setup field is set.
+        RunGameConfig(out var plain, out _, extraDraws: 0, startingMana: 0);
+        plain.StartGame();
+        var restoredPlain = EngineGame.LoadSnapshot(plain.SaveSnapshot());
+        Check(restoredPlain.SnapshotRunSetup.Player1ExtraOpeningDraws == 0
+            && !restoredPlain.SnapshotRunSetup.Player1SkipOpeningDraws && !restoredPlain.SnapshotRunSetup.Player2SkipOpeningDraws,
+            "a run setup without Tea Time fields restores without them");
+        RunGameConfig(out var teaOnly, out var teaOnlyConfig, extraDraws: 2, startingMana: 0);
+        teaOnlyConfig.SkipCoin = false;
+        teaOnly.StartGame();
+        var restoredTeaOnly = EngineGame.LoadSnapshot(teaOnly.SaveSnapshot());
+        Check(restoredTeaOnly.SnapshotRunSetup.Player1ExtraOpeningDraws == 2
+            && !restoredTeaOnly.SnapshotRunSetup.Player1SkipOpeningDraws && !restoredTeaOnly.SnapshotRunSetup.Player2SkipOpeningDraws,
+            "Player1ExtraOpeningDraws round-trips even when it is the only run-setup field set");
+        RunGameConfig(out var tea, out var teaConfig, extraDraws: 2, startingMana: 0);
+        teaConfig.SkipCoin = false;
+        teaConfig.Player1SkipOpeningDraws = true;
+        teaConfig.Player2SkipOpeningDraws = true;
+        tea.StartGame();
+        var restored = EngineGame.LoadSnapshot(tea.SaveSnapshot());
+        Check(restored.SnapshotRunSetup.Player1ExtraOpeningDraws == 2
+            && restored.SnapshotRunSetup.Player1SkipOpeningDraws && restored.SnapshotRunSetup.Player2SkipOpeningDraws,
+            "a Tea Time run setup round-trips its extra draws and skip flags");
+
+        RunGameConfig(out var bad, out _, extraDraws: 11);
+        Throws<ArgumentOutOfRangeException>(() => bad.StartGame(), "extra opening draws outside 0..10 fail fast");
+        RunGameConfig(out var negative, out _, extraDraws: -1);
+        Throws<ArgumentOutOfRangeException>(() => negative.StartGame(), "negative extra opening draws fail fast");
+
+        // Start-of-Game excluded card (Academic Research ULDA_302) on top of deck after Mulligan must NOT be
+        // pulled early by Tea Time (its own Start-of-Game callback draws it cleanly once, zero crash).
+        var academic = new EngineGame(new GameConfig {
+            Player1HeroCard = Find("HERO_08"), Player2HeroCard = Find("HERO_04"),
+            Player1Deck = Enumerable.Repeat(Find("CS2_182"), 3).Concat(new[] { Find("ULDA_302") }).Concat(Enumerable.Repeat(Find("CS2_182"), 10)).ToList(),
+            Player2Deck = Enumerable.Repeat(Find("CS2_182"), 15).ToList(),
+            Player1ExtraOpeningDraws = 2, Player1StartingMana = 4,
+            StartPlayer = 1, ForceFirstPlayer = true, Shuffle = false, SkipCoin = true, SkipMulligan = false, History = true,
+        });
+        academic.StartGame();
+        Check(academic.Player1.Choice.Choices.Count == 3, "Academic Research fixture keeps 3-card Mulligan");
+        Check(Generic.ChoiceMulligan(academic.Player1, academic.Player1.Choice.Choices.ToList())
+            && Generic.ChoiceMulligan(academic.Player2, academic.Player2.Choice.Choices.ToList()), "keep Mulligan");
+        academic.MainBegin();
+        Check(academic.Player1.HandZone.Any(c => c.Card.Id == "ULDA_302") && academic.Player1.HandZone.Count == 7,
+            "Academic Research resolves cleanly once via Start-of-Game alongside 2 Tea Time bonus draws + Turn 1 draw");
+
+        // Nonlethal fatigue boundary during bonus draws + Turn 1 draw.
+        var tinyDeck = new EngineGame(new GameConfig {
+            Player1HeroCard = Find("HERO_08"), Player2HeroCard = Find("HERO_04"),
+            Player1Deck = Enumerable.Repeat(Find("CS2_182"), 4).ToList(),
+            Player2Deck = Enumerable.Repeat(Find("CS2_182"), 15).ToList(),
+            Player1ExtraOpeningDraws = 3, Player1StartingMana = 4,
+            StartPlayer = 1, ForceFirstPlayer = true, Shuffle = false, SkipCoin = true, SkipMulligan = true, History = true,
+        });
+        tinyDeck.StartGame();
+        Check(tinyDeck.State != State.COMPLETE && tinyDeck.Player1.Hero.Damage == 6 && tinyDeck.Player1.Hero.Fatigue == 3,
+            $"nonlethal fatigue during bonus draws + Turn 1 draw applies once per missing card (got dmg={tinyDeck.Player1.Hero.Damage}, fat={tinyDeck.Player1.Hero.Fatigue})");
+
+        // Hand-full burn during bonus draws: 3 opening + 9 bonus attempts -> 7 kept (10 max), 2 burned, deck drops by 9.
+        var fullHand = new EngineGame(new GameConfig {
+            Player1HeroCard = Find("HERO_08"), Player2HeroCard = Find("HERO_04"),
+            Player1Deck = Enumerable.Repeat(Find("CS2_182"), 20).ToList(),
+            Player2Deck = Enumerable.Repeat(Find("CS2_182"), 15).ToList(),
+            Player1ExtraOpeningDraws = 9, Player1StartingMana = 4,
+            StartPlayer = 1, ForceFirstPlayer = true, Shuffle = false, SkipCoin = true, SkipMulligan = true, History = true,
+        });
+        fullHand.StartGame();
+        Check(fullHand.Player1.HandZone.Count == 10 && fullHand.Player1.DeckZone.Count == 7,
+            $"bonus draws burn cleanly past 10-card hand (hand={fullHand.Player1.HandZone.Count}, deck={fullHand.Player1.DeckZone.Count})");
+
+        // Lethal fatigue during bonus draws settles game immediately, stops remaining bonus draws/setup, and balances history.
+        var lethalFatigue = new EngineGame(new GameConfig {
+            Player1HeroCard = Find("HERO_08"), Player2HeroCard = Find("HERO_04"),
+            Player1Deck = Enumerable.Repeat(Find("CS2_182"), 3).ToList(),
+            Player2Deck = Enumerable.Repeat(Find("CS2_182"), 15).ToList(),
+            Player1StartingHealth = 1, Player1ExtraOpeningDraws = 2,
+            StartPlayer = 1, ForceFirstPlayer = true, Shuffle = false, SkipCoin = true, SkipMulligan = true, History = true,
+        });
+        lethalFatigue.StartGame();
+        int blockStarts = lethalFatigue.PowerHistory.Last.Count(e => e is SabberStoneCore.Kettle.PowerHistoryBlockStart);
+        int blockEnds = lethalFatigue.PowerHistory.Last.Count(e => e is SabberStoneCore.Kettle.PowerHistoryBlockEnd);
+        Check(lethalFatigue.State == State.COMPLETE && lethalFatigue.Player1.Hero.IsDead
+            && lethalFatigue.Player1.Hero.Fatigue == 1 && lethalFatigue.Player1.PlayState == PlayState.LOST
+            && lethalFatigue.Step == Step.MAIN_BEGIN && blockStarts == blockEnds,
+            $"lethal fatigue ends setup on first lethal draw with balanced history (fat={lethalFatigue.Player1.Hero.Fatigue}, step={lethalFatigue.Step}, blocks={blockStarts}/{blockEnds})");
+    }
+
+    private static void RunGameConfig(out EngineGame game, out GameConfig config, int extraDraws, int startingMana = 4)
+    {
+        config = new GameConfig {
+            Player1HeroCard = Find("HERO_08"), Player2HeroCard = Find("HERO_04"),
+            Player1Deck = Enumerable.Repeat(Find("CS2_182"), 20).ToList(),
+            Player2Deck = Enumerable.Repeat(Find("CS2_182"), 20).ToList(),
+            Player1ExtraOpeningDraws = extraDraws, Player1StartingMana = startingMana,
+            StartPlayer = 1, ForceFirstPlayer = true, Shuffle = false, SkipCoin = true, SkipMulligan = false, History = true,
+        };
+        game = new EngineGame(config);
+    }
+
     private static void RewardTable(IReadOnlyList<RunDefinition> shipped)
     {
         Check(AdventureMissionRules.Kept(15, 2, 3, 2, 3) == 15
             && AdventureMissionRules.Kept(15, 2, 3, 2, 4) == 0 && AdventureMissionRules.Kept(15, 2, 3, 5, 3) == 0
             && AdventureMissionRules.ForPlay(15, 16) == 15 && AdventureMissionRules.ForPlay(0, 16) == 16,
             "book Play preserves the selected mission only within the same adventure and difficulty");
+        int popupCallbacks = 0;
+        Check(AdventureMissionRules.CompleteOfflineBookPopup(false, true, true, true, true, () => popupCallbacks++)
+            && popupCallbacks == 1,
+            "offline chapter book completion popup completes callback exactly once");
+        Check(!AdventureMissionRules.CompleteOfflineBookPopup(true, true, true, true, true, () => popupCallbacks++)
+            && !AdventureMissionRules.CompleteOfflineBookPopup(false, false, true, true, true, () => popupCallbacks++)
+            && !AdventureMissionRules.CompleteOfflineBookPopup(false, true, false, true, true, () => popupCallbacks++)
+            && !AdventureMissionRules.CompleteOfflineBookPopup(false, true, true, false, true, () => popupCallbacks++)
+            && !AdventureMissionRules.CompleteOfflineBookPopup(false, true, true, true, false, () => popupCallbacks++)
+            && popupCallbacks == 1,
+            "book popup helper passes through when online or outside chapter book LOCATION_SELECT");
+        Check(AdventureMissionRules.IgnoreSelectionWrite(false, false)
+            && AdventureMissionRules.IgnoreSelectionWrite(true, true)
+            && !AdventureMissionRules.IgnoreSelectionWrite(true, false),
+            "active-run picker writes are ignored while fresh loadout selections are still validated");
         Check(new EncounterSpec { PlayerDeck = new string[0], PlayerHasNoDeck = true }.ReplacesPlayerDeck
             && !new EncounterSpec { PlayerDeck = new string[0] }.ReplacesPlayerDeck, "explicit empty player deck replaces the ordinary deck");
         int[] commands = { 236, 237, 238, 239, 443 };
@@ -1301,6 +1504,46 @@ internal static class Program
             "loe-revival: Round 5 win completes the 5-boss run");
     }
 
+    private static void BlackrockCrashRunRules(RunDefinition brc)
+    {
+        var admission = RunAdmission.Evaluate(brc, Playable, Labelled);
+        Check(admission.IsReady, "blackrock-crash: full admission passes with zero missing cards (" + string.Join("; ", admission.Problems()) + ")");
+        Check(brc.Rounds.Count == 8 && brc.Classes.Count == 5 && brc.Bosses.Count == 8 && brc.Buckets.Count == 37,
+            "blackrock-crash: 8 rounds, 5 villains, 8 bosses, 37 buckets");
+        Check(!brc.Client.SkipHeroSelect && brc.Client.Adventure == 574 && brc.Client.Scenario == 3447 && brc.Client.Wing == 2305,
+            "blackrock-crash: client shell ids (574/3447/2305) and multi-hero picker enabled");
+
+        var engine = new RunEngine(admission);
+
+        // Hagatha starts with Stargazing (DALA_736) as a starting passive.
+        var hagathaRun = engine.Start("SHAMAN", "TB_EVILBRM_HagathaH", 99);
+        Check(hagathaRun.Hero == "TB_EVILBRM_HagathaH" && hagathaRun.Passives.Contains("DALA_736") && hagathaRun.Deck.Count == 10,
+            "blackrock-crash: Hagatha starts with 10-card deck and DALA_736 Stargazing passive");
+
+        // Dr. Boom full 8-boss fixed route and non-linear player health progression (15 -> 40).
+        var run = engine.Start("WARRIOR", "TB_EVILBRM_BoomH", 77);
+        int[] expectedHealth = { 15, 20, 25, 30, 35, 35, 40, 40 };
+        string[] expectedBosses = { "highlord-omokk", "baron-geddon", "omnotron-defense-system", "garr", "atramedes", "nefarian", "vaelastrasz", "ragnaros" };
+        for (int i = 0; i < 8; i++)
+        {
+            var spec = engine.NextEncounter(run).ToSpec(brc);
+            Check(run.NextBoss == expectedBosses[i] && spec.PlayerStartingHealth == expectedHealth[i] && spec.BoardId == 7,
+                "blackrock-crash: Round " + (i + 1) + " faces " + expectedBosses[i] + " at " + expectedHealth[i] + " player HP on board 7");
+            if (expectedBosses[i] == "garr")
+                Check(spec.NpcBoard.Count == 7 && spec.NpcBoard.All(c => c == "BRMA04_3"), "blackrock-crash: Garr starts with 7 Firesworn");
+            if (expectedBosses[i] == "atramedes")
+                Check(spec.NpcStartingWeapon == "BRMA16_5", "blackrock-crash: Atramedes starts with Dragonteeth");
+            if (expectedBosses[i] == "ragnaros")
+                Check(spec.NpcStartingWeapon == "BRMC_94", "blackrock-crash: Ragnaros starts with Sulfuras");
+
+            engine.ResolveFight(run, RunFightResult.Won);
+            while (run.Offer != null) engine.Choose(run, 0);
+        }
+        Check(run.Status == RunStatus.Won && run.Defeated.Count == 8, "blackrock-crash: Round 8 win completes the 8-boss run");
+        Check(brc.EarnedCardBacks(cls => cls == "WARRIOR" ? 1 : 0).SequenceEqual(new[] { 19 }),
+            "blackrock-crash: firstClear awards Ragnaros card back (19) on single-class clear");
+    }
+
     private static void ChapterRouting(List<RunDefinition> shipped)
     {
         var dungeon = shipped.Single(d => d.Id == "loot");
@@ -1382,6 +1625,251 @@ internal static class Program
         Check(book.CanPlay(9802, active, new[] { "first" }) && !book.CanPlay(9801, active, new[] { "first" })
             && !book.CanPlay(9801, unseen, new[] { "first" }) && !book.CanPlay(9802, unseen, new[] { "first" }),
             "chooser: a chapter other than the run's own cannot start while the run is on display");
+    }
+
+    private static void DuelsSeason0Rules()
+    {
+        RunDefinition duels = RunDefinition.Parse(Read("data", "runs", "duels", "duels-s1-v1.json"));
+        Check(duels.Id == "duels-s1" && duels.MaxWins == 12 && duels.MaxLosses == 3
+            && duels.BaseHealth == 20 && duels.HealthPerWin == 5 && duels.MaxStartingHealth == 40
+            && duels.HealthScalesWithMatches && duels.RewardOnLoss && duels.SimulatedOpponents
+            && duels.StartingDeckSize == 15 && duels.SingletonStartingDeck && duels.Classes.Count == 10
+            && duels.Classes.Sum(c => c.HeroPowers.Count) == 30
+            && duels.Classes.SelectMany(c => c.SignatureTreasures).Distinct().Count() == 55
+            && duels.PassiveTreasures.Count == 34 && duels.ActiveTreasures.Count == 63
+            && duels.LegalSets.Contains(21) && duels.LegalSets.Contains(1466),
+            "duels-s1: definition metadata, Season 1 pools, and rules");
+
+        var allIds = duels.Classes.SelectMany(c => c.AllCards())
+            .Concat(duels.Buckets.SelectMany(b => b.Cards.Concat(new[] { b.Title })))
+            .Concat(duels.PassiveTreasures).Concat(duels.ActiveTreasures).Distinct().ToList();
+        var unknown = allIds.Where(id => Find(id) == null).ToList();
+        Check(unknown.Count == 0, "duels-s0: unknown card ids " + string.Join(", ", unknown));
+
+        RunAdmission admission = RunAdmission.Evaluate(duels, Playable, Labelled, RunClassCards.ClassCards);
+        Check(admission.IsReady, "duels-s0: admission ready (" + string.Join("; ", admission.Problems()) + ")");
+        var engine = new RunEngine(admission);
+
+        // 15 distinct playable Classic/Basic Mage+Neutral cards in LegalSets (2=CORE/Basic, 3=EXPERT1/Classic).
+        var validDeck = new[] {
+            "CS2_023", "CS2_024", "CS2_025", "CS2_028", "CS2_029",
+            "CS2_022", "EX1_277", "EX1_608", "EX1_289", "CS2_182",
+            "CS2_120", "CS2_121", "CS2_171", "CS2_172", "CS2_200"
+        };
+        Func<string, int> setOf = id => (int)Find(id).Set;
+        Check(engine.ValidateStartingDeck("MAGE", validDeck, setOf).Count == 0, "duels-s0: valid 15-card singleton deck accepted");
+        Check(engine.ValidateStartingDeck("MAGE", validDeck.Take(14).ToList(), setOf).Count > 0, "duels-s0: 14-card deck rejected");
+        Check(engine.ValidateStartingDeck("MAGE", validDeck.Take(14).Concat(new[] { validDeck[0] }).ToList(), setOf).Count > 0,
+            "duels-s0: duplicate card in singleton deck rejected");
+        Check(engine.ValidateStartingDeck("MAGE", validDeck.Take(14).Concat(new[] { "LOOT_516" }).ToList(), setOf).Count > 0,
+            "duels-s0: out-of-season set card rejected");
+        Check(engine.ValidateStartingDeck("MAGE", validDeck.Take(14).Concat(new[] { "NONEXISTENT_CARD" }).ToList()).Count > 0,
+            "duels-s0: unplayable card rejected");
+        Check(engine.ValidateStartingDeck("MAGE", validDeck.Take(14).Concat(new[] { "CS2_087" }).ToList(), setOf).Count > 0,
+            "duels-s1: cross-class card (Blessing of Might in Mage) rejected");
+        Check(engine.ValidateStartingDeck("MAGE", validDeck.Take(14).Concat(new[] { "PVPDR_SCH_Active26" }).ToList(), setOf).Count > 0,
+            "duels-s1: non-collectible treasure rejected from starting deck");
+
+        // TAG_SCRIPT_DATA_NUM_1 scaling defaults for (Improves during run) signatures and Loyal Sidekick.
+        var m1Data = DuelsOpponent.BuildScriptDataNum1(new[] { "PVPDR_SCH_Warlockt5", "PVPDR_YOP_MageT1", "PVPDR_SCH_Active26", "CS2_029" }, wins: 0, completedMatches: 0);
+        Check(m1Data != null && m1Data["PVPDR_SCH_Warlockt5"] == 1 && m1Data["PVPDR_YOP_MageT1"] == 0 && m1Data["PVPDR_SCH_Active26"] == 0 && !m1Data.ContainsKey("CS2_029"),
+            "duels-s1: Match 1 script data starts at printed base values");
+        var lateData = DuelsOpponent.BuildScriptDataNum1(new[] { "PVPDR_SCH_Warlockt5", "PVPDR_YOP_MageT1", "PVPDR_SCH_Active26" }, wins: 5, completedMatches: 6);
+        Check(lateData != null && lateData["PVPDR_SCH_Warlockt5"] == 4 && lateData["PVPDR_YOP_MageT1"] == 6 && lateData["PVPDR_SCH_Active26"] == 5,
+            "duels-s1: later matches scale count signatures, Yogg-tastic Tasties, and Loyal Sidekick");
+
+        Throws<ArgumentException>(() => engine.StartDuels("MAGE", "PVPDR_SCH_Paladinp1", "PVPDR_042", validDeck, 42, setOf),
+            "duels-s0: wrong class hero power rejected");
+        Throws<ArgumentException>(() => engine.StartDuels("MAGE", "PVPDR_SCH_Magep3", "PVPDR_SCH_Paladint1", validDeck, 42, setOf),
+            "duels-s0: wrong class signature treasure rejected");
+
+        // Multi-loss, HP scaling (20 -> 25 -> 30 -> 35 -> 40 -> 40), launch reward schedule, tie, and 3-loss elimination.
+        RunState run = engine.StartDuels("MAGE", "PVPDR_SCH_Magep3", "PVPDR_042", validDeck, 101, setOf);
+        Check(run.Hero == "PVPDR_Hero_Mozaki" && run.HeroPower == "PVPDR_SCH_Magep3" && run.SignatureTreasure == "PVPDR_042"
+            && run.Deck.Count == 16 && run.Deck.Contains("PVPDR_042") && engine.PlayerHealth(run) == 20,
+            "duels-s0: StartDuels builds 15+1 deck and starts at 20 HP");
+
+        // Match 1: Win (1-0) -> 25 HP, Passive + Loot.
+        engine.ResolveFight(run, RunFightResult.Won);
+        Check(run.BossesDefeated == 1 && run.Losses == 0 && engine.PlayerHealth(run) == 25, "duels-s0: 1-0 has 25 HP");
+        Check(run.Offer != null && run.Offer.Kind == RunRewardKind.PassiveTreasure, "duels-s0: match 1 offers passive treasure");
+        engine.Choose(run, 0);
+        Check(run.Offer != null && run.Offer.Kind == RunRewardKind.Loot, "duels-s0: match 1 offers loot after passive");
+        engine.Choose(run, 0);
+        Check(run.Offer == null && run.Passives.Count == 1 && run.Deck.Count == 19, "duels-s0: after match 1 (1 passive, 19 cards)");
+
+        // Match 2: Loss (1-1) -> 30 HP, Loot on loss.
+        engine.ResolveFight(run, RunFightResult.Lost);
+        Check(run.Status == RunStatus.Active && run.Losses == 1 && engine.PlayerHealth(run) == 30, "duels-s0: 1-1 stays active at 30 HP");
+        Check(run.Offer != null && run.Offer.Kind == RunRewardKind.Loot, "duels-s0: match 2 loss still offers loot");
+        engine.Choose(run, 0);
+        Check(run.Offer == null && run.Deck.Count == 22, "duels-s0: after match 2 (22 cards)");
+
+        // Match 3: Win (2-1) -> 35 HP, Active + Loot.
+        engine.ResolveFight(run, RunFightResult.Won);
+        Check(engine.PlayerHealth(run) == 35 && run.Offer != null && run.Offer.Kind == RunRewardKind.ActiveTreasure,
+            "duels-s0: match 3 (2-1) at 35 HP offers active treasure");
+        engine.Choose(run, 0);
+        Check(run.Offer != null && run.Offer.Kind == RunRewardKind.Loot, "duels-s0: match 3 offers loot after active");
+        engine.Choose(run, 0);
+        Check(run.Offer == null && run.Deck.Count == 26, "duels-s0: after match 3 (26 cards)");
+
+        // Match 4: Loss (2-2) -> 40 HP, Loot on loss.
+        engine.ResolveFight(run, RunFightResult.Lost);
+        Check(run.Status == RunStatus.Active && run.Losses == 2 && engine.PlayerHealth(run) == 40, "duels-s0: 2-2 at 40 HP");
+        Check(run.Offer != null && run.Offer.Kind == RunRewardKind.Loot, "duels-s0: match 4 loss offers loot");
+        engine.Choose(run, 0);
+
+        // Match 5: Win (3-2) -> HP capped at 40, Passive + Loot.
+        engine.ResolveFight(run, RunFightResult.Won);
+        Check(engine.PlayerHealth(run) == 40 && run.Offer != null && run.Offer.Kind == RunRewardKind.PassiveTreasure,
+            "duels-s0: match 5 (3-2) caps HP at 40 and offers 2nd passive");
+        engine.Choose(run, 0);
+        engine.Choose(run, 0);
+        Check(run.Passives.Count == 2, "duels-s0: 2 passives after match 5");
+
+        // Tie does not increment wins/losses or offer rewards.
+        engine.ResolveFight(run, RunFightResult.Tied);
+        Check(run.BossesDefeated == 3 && run.Losses == 2 && run.Offer == null && run.Status == RunStatus.Active,
+            "duels-s0: tie leaves record and state unchanged");
+
+        // 3rd Loss eliminates the run with no rewards.
+        engine.ResolveFight(run, RunFightResult.Lost);
+        Check(run.Status == RunStatus.Lost && run.Losses == 3 && run.Offer == null, "duels-s0: 3rd loss ends run");
+
+        // Full 12-0 victory + deterministic seed replay.
+        RunState PlayFull(long seed)
+        {
+            RunState s = engine.StartDuels("MAGE", "PVPDR_SCH_Magep3", "PVPDR_042", validDeck, seed, setOf);
+            while (s.Status == RunStatus.Active)
+            {
+                engine.ResolveFight(s, RunFightResult.Won);
+                while (s.Offer != null) engine.Choose(s, 0);
+            }
+            return s;
+        }
+        RunState winA = PlayFull(777), winB = PlayFull(777);
+        Check(winA.Status == RunStatus.Won && winA.BossesDefeated == 12 && winA.Losses == 0
+            && winA.Passives.Count == 2 && winA.Deck.Count == 16 + 2 + 11 * 3,
+            "duels-s0: 12-0 run wins with 2 passives, 2 actives, and 11 loot buckets (51 cards)");
+        Check(winA.Deck.SequenceEqual(winB.Deck) && winA.Passives.SequenceEqual(winB.Passives),
+            "duels-s0: same seed and choices produce identical run");
+
+        // Retire ends an active run.
+        RunState retired = engine.StartDuels("MAGE", "PVPDR_SCH_Magep3", "PVPDR_042", validDeck, 55, setOf);
+        engine.Retire(retired);
+        Check(retired.Status == RunStatus.Retired, "duels-s0: Retire ends active run");
+
+        // Pool 1 / Pool 2 treasure tiering and Forged Quel'Delar never offered raw.
+        RunState tiered = engine.StartDuels("MAGE", "PVPDR_SCH_Magep3", "PVPDR_042", validDeck, 1234, setOf);
+        engine.ResolveFight(tiered, RunFightResult.Won); // Round 1 -> Passive Pool 1
+        Check(tiered.Offer.Kind == RunRewardKind.PassiveTreasure
+            && tiered.Offer.Options.All(o => !duels.PassivePool2.Contains(o.Cards[0])),
+            "duels-s0: round 1 passive offer draws from Pool 1");
+        engine.Choose(tiered, 0); engine.Choose(tiered, 0);
+        engine.ResolveFight(tiered, RunFightResult.Won); engine.Choose(tiered, 0); // Round 2
+        engine.ResolveFight(tiered, RunFightResult.Won); // Round 3 -> Active Pool 1
+        Check(tiered.Offer.Kind == RunRewardKind.ActiveTreasure
+            && tiered.Offer.Options.All(o => !duels.ActivePool2.Contains(o.Cards[0]) && !duels.ForgedTreasures.Contains(o.Cards[0])),
+            "duels-s0: round 3 active offer draws from Pool 1 and excludes forged Quel'Delar");
+        engine.Choose(tiered, 0); engine.Choose(tiered, 0);
+        engine.ResolveFight(tiered, RunFightResult.Won); engine.Choose(tiered, 0); // Round 4
+        engine.ResolveFight(tiered, RunFightResult.Won); // Round 5 -> Passive Pool 2
+        Check(tiered.Offer.Kind == RunRewardKind.PassiveTreasure
+            && tiered.Offer.Options.All(o => duels.PassivePool2.Contains(o.Cards[0])),
+            "duels-s0: round 5 passive offer draws from Pool 2");
+        engine.Choose(tiered, 0); engine.Choose(tiered, 0);
+        engine.ResolveFight(tiered, RunFightResult.Won); engine.Choose(tiered, 0); // Round 6
+        engine.ResolveFight(tiered, RunFightResult.Won); // Round 7 -> Active Pool 2
+        Check(tiered.Offer.Kind == RunRewardKind.ActiveTreasure
+            && tiered.Offer.Options.All(o => (duels.ActivePool2.Contains(o.Cards[0]) || o.Cards[0] == "LOOTA_842a" || o.Cards[0] == "LOOTA_842b")
+                && !duels.ForgedTreasures.Contains(o.Cards[0])),
+            "duels-s0: round 7 active offer draws from Pool 2 (or Quel'Delar pieces) and excludes forged Quel'Delar");
+
+        // Quel'Delar forging: collecting Blade + Hilt replaces both with PVPDR_SCH_Active25.
+        RunState qd = engine.StartDuels("MAGE", "PVPDR_SCH_Magep3", "PVPDR_042", validDeck, 555, setOf);
+        qd.AddCard("LOOTA_842a");
+        qd.Offer = new RunOffer { Kind = RunRewardKind.ActiveTreasure, Options = { new RunOption { Cards = { "LOOTA_842b" } } } };
+        engine.Choose(qd, 0);
+        Check(qd.Deck.Contains("PVPDR_SCH_Active25") && !qd.Deck.Contains("LOOTA_842a") && !qd.Deck.Contains("LOOTA_842b"),
+            "duels-s0: Blade + Hilt of Quel'Delar automatically forge into PVPDR_SCH_Active25");
+    }
+
+    private static void DuelsOpponentsAndMatchmakerRules()
+    {
+        RunDefinition duels = RunDefinition.Parse(Read("data", "runs", "duels", "duels-s1-v1.json"));
+        RunAdmission admission = RunAdmission.Evaluate(duels, Playable, Labelled, RunClassCards.ClassCards);
+        var engine = new RunEngine(admission);
+        Func<string, int> setOf = id => (int)Find(id).Set;
+
+        DuelsOpponentCatalog catalog = DuelsOpponentCatalog.Parse(Read("data", "runs", "duels", "duels-s1-opponents-v1.json"));
+        Check(catalog.RunId == "duels-s1" && catalog.Archetypes.Count == 50 && catalog.Personas.Count >= 12,
+            "duels-s1-opponents: 50 archetypes (5 per class) and personas");
+
+        // Every persona plays like a real shared personality archetype (the id RunBossPilot resolves).
+        var personalityIds = new HashSet<string>(StringComparer.Ordinal);
+        foreach (object row in NpcWorldJson.List(
+                NpcWorldJson.Object(NpcWorldJson.Parse(Read("data", "npc", "personalities-v1.json"))), "archetypes"))
+            personalityIds.Add(NpcWorldJson.Text(NpcWorldJson.Object(row), "id"));
+        foreach (DuelsVirtualPersona persona in catalog.Personas)
+            Check(!string.IsNullOrEmpty(persona.PersonalityId) && personalityIds.Contains(persona.PersonalityId),
+                "duels-s1-opponents " + persona.Id + ": personality '" + persona.PersonalityId + "' is a shared archetype");
+
+        // Every single archetype must pass strict Season 1 deck + class + heroPower + signature validation.
+        foreach (var cls in duels.Classes)
+            Check(catalog.Archetypes.Count(a => a.Class == cls.Class) == 5, "duels-s1-opponents: 5 archetypes for " + cls.Class);
+        foreach (DuelsOpponentArchetype arch in catalog.Archetypes)
+        {
+            var errors = engine.ValidateStartingDeck(arch.Class, arch.Deck, setOf);
+            Check(errors.Count == 0, "duels-s1-opponents " + arch.Id + ": deck valid (" + string.Join("; ", errors) + ")");
+            CardClass expectedClass = (CardClass)Enum.Parse(typeof(CardClass), arch.Class);
+            var wrongClass = arch.Deck.Where(id => !SabberStoneCore.Actions.CardClassRules.IsAllowedInDeck(Find(id), expectedClass)).ToList();
+            Check(wrongClass.Count == 0, "duels-s1-opponents " + arch.Id + ": no other-class cards (" + string.Join(", ", wrongClass) + ")");
+        }
+
+        var matchmaker = new DuelsMatchmaker(engine, catalog, setOf);
+        Check(matchmaker.AdmittedArchetypes.Count == 50, "duels-s1-opponents: all 50 archetypes admitted");
+
+        // Determinism and zero counter-picking: same (seed, wins, losses, matchNumber) produces identical opponent.
+        DuelsOpponent oppA = matchmaker.Choose(9001, 0, 0, 1);
+        DuelsOpponent oppB = matchmaker.Choose(9001, 0, 0, 1);
+        Check(oppA.PersonaId == oppB.PersonaId && oppA.ArchetypeId == oppB.ArchetypeId
+            && oppA.Deck.SequenceEqual(oppB.Deck) && oppA.Passives.SequenceEqual(oppB.Passives)
+            && oppA.Health == oppB.Health && oppA.PersonalityId == oppB.PersonalityId,
+            "duels matchmaker: deterministic for same (seed, wins, losses, matchNumber)");
+        Check(catalog.Personas.First(p => p.Id == oppA.PersonaId).PersonalityId == oppA.PersonalityId,
+            "duels matchmaker: opponent carries its persona's personality");
+
+        // Match 1 (0-0): opponent starts near 0-0 with legal Duels HP and deck size.
+        Check(oppA.Wins <= 1 && oppA.Losses <= 1 && oppA.Deck.Count >= 16 && oppA.Health >= 20 && oppA.Health <= 30,
+            "duels matchmaker: 0-0 opponent has early-run deck/HP (" + oppA.Wins + "-" + oppA.Losses + ", " + oppA.Deck.Count + " cards, " + oppA.Health + " HP)");
+
+        // High-win match (7-2): opponent has grown deck, 2 passives, and 40 HP.
+        DuelsOpponent highOpp = matchmaker.Choose(9001, 7, 2, 10);
+        Check(highOpp.Wins >= 6 && highOpp.Wins <= 8 && highOpp.Losses >= 1 && highOpp.Losses <= 2
+            && highOpp.Passives.Count == 2 && highOpp.Deck.Count >= 35 && highOpp.Health == 40,
+            "duels matchmaker: 7-2 opponent has 2 passives, grown deck, 40 HP (" + highOpp.Wins + "-" + highOpp.Losses
+            + ", " + highOpp.Passives.Count + " passives, " + highOpp.Deck.Count + " cards, " + highOpp.Health + " HP)");
+
+        // ToSpec builds a complete EncounterSpec for NativeMatch + RunBossPilot.
+        var validDeck = catalog.Archetypes.First(a => a.Class == "MAGE").Deck;
+        RunState playerRun = engine.StartDuels("MAGE", "PVPDR_SCH_Magep3", "PVPDR_042", validDeck, 9001, setOf);
+        EncounterSpec spec = highOpp.ToSpec(duels, playerRun, engine);
+        Check(spec.PlayerHero == "PVPDR_Hero_Mozaki" && spec.PlayerHeroPower == "PVPDR_SCH_Magep3"
+            && spec.PlayerStartingHealth == 20 && spec.NpcHero == highOpp.Hero && spec.NpcHeroPower == highOpp.HeroPower
+            && spec.NpcStartingHealth == 40 && spec.NpcLoadout.Count == 2 && spec.NpcDeck.Count == highOpp.Deck.Count
+            && spec.NpcArchetype == highOpp.Style && spec.MaxWins == 12 && spec.MissionId == 3466
+            && spec.NpcPersonalityId == highOpp.PersonalityId && !string.IsNullOrEmpty(spec.NpcPersonalityId),
+            "duels matchmaker: ToSpec populates full Duels EncounterSpec, including the personality");
+
+        // A persona without a personality is rejected: a Duels opponent must play like a ladder NPC.
+        const string minimal = "{\"schema\":\"solostone.duels-opponents/1\",\"runId\":\"duels-test\",\"version\":1,"
+            + "\"archetypes\":[{\"id\":\"test-aggro\",\"class\":\"MAGE\",\"name\":\"Test\",\"style\":\"AGGRO\","
+            + "\"heroPower\":\"PVPDR_SCH_Magep3\",\"signatureTreasure\":\"PVPDR_042\",\"deck\":[\"CS2_182\"]}],"
+            + "\"personas\":[{\"id\":\"test-one\",\"name\":\"Test\",\"preferredStyles\":[]}]}";
+        Throws<InvalidDataException>(() => DuelsOpponentCatalog.Parse(minimal), "persona without a personality is rejected");
+        var parsed = DuelsOpponentCatalog.Parse(minimal.Replace("\"preferredStyles\"", "\"personality\":\"pro\",\"preferredStyles\""));
+        Check(parsed.Personas[0].PersonalityId == "pro", "persona personality is parsed");
     }
 
     private static void ParserRejects()

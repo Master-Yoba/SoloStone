@@ -28,7 +28,9 @@ namespace SabberStoneCore.CardSets.Client
             Adventures.DungeonRunCards.Apply(Register);
             Adventures.MonsterHuntCards.Apply(Register);
             Adventures.NefarianRisesCards.Apply(Register);
+            Adventures.DuelsCards.Apply(Register);
             Adventures.LeagueRevivalCards.Apply(Register);
+            Adventures.BlackrockCrashCards.Apply(Register);
 
             void RegisterAdventure(string id, Action<Card> configure)
             {
@@ -49,8 +51,34 @@ namespace SabberStoneCore.CardSets.Client
             Sets.Legacy.LegacyWildCards.Apply(Register);
             Sets.Legacy.LegacyLootCards.Apply(Register);
 
+            Sets.TitansForgeCards.Apply(Register);
+            Sets.TitansHunterWarlockDemonHunterCards.Apply(Register);
+            Sets.TitansCardWaveOne.Apply(Register);
+            Sets.TitansMagneticCards.Apply(Register);
+            Sets.TitansCardWaveTwo.Apply(Register);
+            Sets.TitansCardWaveThree.Apply(Register);
+            Sets.TitansCardWaveFour.Apply(Register);
+            Sets.TitansConductivity.Apply(Register);
+            Sets.TitansDruidPaladin.Apply(Register);
+            Sets.TitansClassWaveA.Apply(Register);
+            Sets.TitansClassWaveB.Apply(Register);
+            Sets.TitansClassWaveC.Apply(Register);
+            Sets.TitansClassWaveD.Apply(Register);
+            Sets.TitansClassWaveE.Apply(Register);
+            Sets.TitansFinalSeven.Apply(Register);
+            Sets.TitansPlagues.Apply(Register);
+            Sets.TitansNeutralDiscover.Apply(Register);
+            Actions.TitansAnomalyRules.Apply(Register);
             Sets.LocationCards.Apply(Register);
             WildModules.Apply(Register);
+            Sets.Wild.TitansSparkbots.Apply(Register);
+            Actions.IgnisWeaponRules.Apply(Register);
+            Sets.Wild.TitansRegistration.Apply();
+            Sets.Wild.TitansAbilitiesWave1.Apply(Register);
+            Sets.Wild.TitansAlgalon.Apply(Register);
+            Sets.Wild.TitansAbilitiesWave2.Apply(Register);
+            Sets.Wild.TitansAbilitiesWave3.Apply(Register);
+            Sets.Wild.TitansAbilitiesWave4.Apply(Register);
             Sets.Wild.SharedLackeys.Apply(Register, Registry);
             // Per-set registries also define the collectible stress corpus.
             void RegisterStandard(int dbfId, string id, Action<Card> configure)
@@ -78,6 +106,8 @@ namespace SabberStoneCore.CardSets.Client
 
             // Components retain their data and legacy dynamic-card composition, not empty replacement powers.
             foreach (var component in BuildABeast.Components) Register(component.Key, component.Value);
+
+            WildModules.ApplyMirrors(cards);
         }
     }
 }

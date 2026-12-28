@@ -64,7 +64,7 @@ internal static partial class ClientBridge
     internal static string DiagnosticRunId => runId;
     // The match test control names: the ladder's, or a run mode's fight (which has no ladder record).
     internal static string TestControlMatchId => LocalLadder.MatchId.Length > 0 ? LocalLadder.MatchId
-        : NativeRunModes.OwnsMatch || match?.HotSeat == true ? matchId ?? "" : "";
+        : NativeRunModes.OwnsMatch || NativeDuelsMode.OwnsMatch || match?.HotSeat == true ? matchId ?? "" : "";
     internal static bool OwnsClassicMatch => staged && match?.IsClassic == true;
     internal static bool OwnsLocalPostMatch => staged && match?.Game?.State == SabberStoneCore.Enums.State.COMPLETE
         && matchId == LocalLadder.MatchId && SceneMgr.IsInitialized() && SceneMgr.Get().GetMode() == SceneMgr.Mode.GAMEPLAY;
@@ -89,6 +89,23 @@ internal static partial class ClientBridge
         // The click normally starts this spell before the native POWER animation takes it over.
         // We skip that animation below, so starting the spell here would leave it in BIRTH and the power's flip waiting forever.
         return !OwnsLiveMatch || __0?.GetEntity()?.GetCardId() != DogWhistleId;
+    }
+
+    // The Wheel covers the battlefield but still lets the pointer hit the
+    // minions behind it. Leave history previews and the spell queue alone.
+    private static bool BeforeBoardTooltip(InputManager __instance)
+    {
+        var card = __instance.GetMousedOverCard();
+        if (card == null || !OwnsLiveMatch) return true;
+        var task = GameState.Get()?.GetPowerProcessor()?.GetCurrentTaskList();
+        var origin = task?.GetSubSpellOrigin();
+        if (origin?.GetSourceEntity(false)?.GetCardId() != "DMF_004") return true;
+        if (card.IsShowingTooltip())
+        {
+            card.HideTooltip();
+            card.SetShouldShowTooltip();
+        }
+        return false;
     }
 
     private static bool BeforeLocalPowerAnimation(PowerTaskList __1, ref bool __result)
@@ -123,6 +140,7 @@ internal static partial class ClientBridge
         NativeSpellStartupGuard.Initialize(harmony, logger);
         NativeWeaponDurabilityGate.Initialize(harmony, logger);
         Patch(harmony, typeof(InputManager), "ActivatePlaySpell", nameof(BeforeLocalPlaySpell), new[] { typeof(Card) });
+        Patch(harmony, typeof(InputManager), "ShowTooltipIfNecessary", nameof(BeforeBoardTooltip), Type.EmptyTypes);
         var powerAnimation = AccessTools.DeclaredMethod(typeof(PowerProcessor), "DoTaskListWithSpellController",
             new[] { typeof(GameState), typeof(PowerTaskList), typeof(Entity) });
         if (powerAnimation?.ReturnType == typeof(bool))
@@ -229,6 +247,8 @@ internal static partial class ClientBridge
         }
         catch (Exception error) { log.LogWarning("Dormant actor initialization hook unavailable: " + error.Message); }
         NativeCreationPortrait.Install(harmony, log);
+        NativeChoiceHistoryTile.Install(harmony, log);
+        NativeChooseOneLayout.Install(harmony, log);
         NativeNpcPresence.Install(harmony, log, () => staged ? match : null);
         StartupTiming.Mark("bridge-npc-presence");
         try
@@ -547,7 +567,8 @@ internal static partial class ClientBridge
             match?.HumanChoiceId >= 0, matchId, log, opposingChoicePending: match?.OpposingChoiceId >= 0);
         if (staged && gameplay) npcGameplaySeen = true;
         bool leftGameplay = npcGameplaySeen && scene != null && !gameplay && !scene.IsTransitionNowOrPending();
-        if (NativeRunModes.InterruptFight(match, leftGameplay, gameplayDisconnected))
+        if (NativeRunModes.InterruptFight(match, leftGameplay, gameplayDisconnected)
+            || NativeDuelsMode.InterruptFight(match, leftGameplay, gameplayDisconnected))
         {
             match?.CancelHandover();
             ReleaseMatch(match);
@@ -585,6 +606,7 @@ internal static partial class ClientBridge
             match?.Game?.State == SabberStoneCore.Enums.State.COMPLETE, match?.HumanConceded ?? false, matchId, log);
         LocalLadder.Observe(match, message => log.LogError(message));
         NativeRunModes.Observe(match);
+        NativeDuelsMode.Observe(match);
         NativeUIProbe.Update(ready);
         NativePlaytest.Update(match, runId);
         if (staged && !requested && Time.realtimeSinceStartup - stageTime > 90)
@@ -776,6 +798,7 @@ internal static partial class ClientBridge
     // The client-side wiring every staged match gets: NPC pacing, choice presentation and trace sinks.
     private static void WireNativeMatch()
     {
+        match.BackgroundNpc = true;
         match.NativeNpcIdle = NpcClientIdle;
         match.NativeNpcTurnSynchronized = NpcTimerSynchronized;
         match.NativeNpcBusyReason = NpcClientBusyReason;
@@ -875,6 +898,12 @@ internal static partial class ClientBridge
         {
             ReleaseMatch(failed);
             NativeCoopMode.RecoverStartFailure(failed, error);
+            return true;
+        }
+        if (NativeDuelsMode.IsStarting(failed))
+        {
+            ReleaseMatch(failed);
+            NativeDuelsMode.RecoverStartFailure(failed, error);
             return true;
         }
         if (!NativeRunModes.IsStarting(failed)) return false;
@@ -1250,10 +1279,37 @@ internal static partial class ClientBridge
             __result = ClassicLocaleText.Correct(__0, LocalNativeText.ClientLocale(), __result);
     }
 
+    // The brawl plays these cards with the installed client’s current rules and localized text.
+    private static bool CoopNativeText(string id) =>
+        id is "AT_015" or "EX1_089" or "EX1_110" && NativeCoopMode.OwnsMatch(CurrentMatch);
+
+    private static bool TryGetLegacyLocalizedText(bool active, string cardId, string locale, out string text, out LocalizedCardText.Status status)
+    {
+        text = null;
+        status = LocalizedCardText.Status.English;
+        if (!NativeUIProjection.TryGetLegacyDisplayText(active, cardId, TextUtils.GetDefaultTextVariant, out string english))
+            return false;
+        string rawEnglish = SabberStoneCore.Model.Cards.FromId(cardId)?.Text;
+        status = LocalizedCardText.Lookup(locale, cardId, rawEnglish, out string localized);
+        if (status == LocalizedCardText.Status.Localized)
+        {
+            string rendered = TextUtils.GetDefaultTextVariant(localized);
+            if (!string.IsNullOrEmpty(rendered)) { text = rendered; return true; }
+        }
+        text = english;
+        return !string.IsNullOrEmpty(text);
+    }
+
     private static bool LocalRawCardText(string __0, ref string __result)
     {
+        if (CoopNativeText(__0)) return true;
         // The installed Classic printing provides the native text in the active client locale.
         if (__0 != null && __0.StartsWith("VAN_", StringComparison.Ordinal)) return true;
+        if (TryGetLegacyLocalizedText(staged || NativeUIProbe.Active, __0, LocalNativeText.ClientLocale(), out string legacyText, out _))
+        {
+            __result = legacyText;
+            return false;
+        }
         if (!LocalNativeText.TryGetOverride(staged || NativeUIProbe.Active, __0, TextUtils.GetDefaultTextVariant, out string text))
             return true;
         __result = text;
@@ -1268,9 +1324,16 @@ internal static partial class ClientBridge
     {
         string locale = LocalNativeText.ClientLocale();
         bool active = staged || NativeUIProbe.Active;
-        bool overridden = LocalNativeText.TryGetOverride(active, cardId, TextUtils.GetDefaultTextVariant, locale, out string text);
-        bool covered = LocalNativeText.TryGetOverride(true, cardId, TextUtils.GetDefaultTextVariant, null, out string english);
-        LocalNativeText.RawFor(cardId, locale, out LocalizedCardText.Status status);
+        string text = null, english = null;
+        bool legacyOverridden = TryGetLegacyLocalizedText(active && !CoopNativeText(cardId), cardId, locale, out string legacyText, out var legacyStatus);
+        bool overridden = legacyOverridden || LocalNativeText.TryGetOverride(active && !CoopNativeText(cardId), cardId, TextUtils.GetDefaultTextVariant, locale, out text);
+        if (legacyOverridden) text = legacyText;
+        bool legacyCovered = NativeUIProjection.TryGetLegacyDisplayText(true, cardId, TextUtils.GetDefaultTextVariant, out string legacyEnglish);
+        bool covered = legacyCovered || LocalNativeText.TryGetOverride(true, cardId, TextUtils.GetDefaultTextVariant, null, out english);
+        if (legacyCovered) english = legacyEnglish;
+        LocalizedCardText.Status status;
+        if (legacyOverridden) status = legacyStatus;
+        else LocalNativeText.RawFor(cardId, locale, out status);
         string reason = status.ToString(); reason = char.ToLowerInvariant(reason[0]) + reason.Substring(1);
         return new MiniJSON.JsonNode {
             { "cardId", cardId }, { "locale", locale ?? "enUS" }, { "active", active }, { "covered", covered },
@@ -1284,7 +1347,7 @@ internal static partial class ClientBridge
     private static bool SkipAccountPrompt() { return false; }
     private static bool AllowIdleThinkEmotes() { return OfflineProbe.IdleThinkEmotes.Value; }
     // A run fight's own end screen loads no rewards either; NativeRunModes.EndScreenShowing marks it loaded for that.
-    private static bool SkipLocalRewards(EndGameScreen __instance) => !NativeResultsUI.OwnsScreen(__instance) && !NativeRunModes.OwnsMatch;
+    private static bool SkipLocalRewards(EndGameScreen __instance) => !NativeResultsUI.OwnsScreen(__instance) && !NativeRunModes.OwnsMatch && !NativeDuelsMode.OwnsMatch;
     private static bool ShowLocalResult(EndGameScreen __instance)
     {
         if (!OwnsLocalPostMatch && !NativeResultsUI.OwnsScreen(__instance)) return true;
@@ -1599,7 +1662,7 @@ internal static partial class ClientBridge
         try { return ClientKnowsCard(cardId) ? DefLoader.Get().GetEntityDef(NativeMatch.TransportCardId(cardId))?.GetClass().ToString() : null; }
         catch (Exception) { return null; }
     }
-    private static bool NativeCardBackKnown(int id)
+    internal static bool NativeCardBackKnown(int id)
     {
         try { return GameDbf.CardBack != null && GameDbf.CardBack.GetRecord(id) != null; } catch (Exception) { return false; }
     }

@@ -8,12 +8,14 @@
     <Compile Include="../../plugin/arena/ArenaStubService.cs" />
     <Compile Include="../shared/NativeArenaBoundaryMocks.cs" Link="NativeArenaBoundaryMocks.cs" />
     <Compile Include="../../plugin/NativeHomeUI.cs" Link="NativeHomeUI.cs" />
+    <Compile Include="../../plugin/NativeMenuFlow.cs" Link="NativeMenuFlow.cs" />
     <Compile Include="../../plugin/NativeStrings.cs" Link="NativeStrings.cs" />
     <Compile Include="../../plugin/StatusRoutine.cs" Link="StatusRoutine.cs" />
     <Compile Include="../../plugin/ProfileStartupStatus.cs" Link="ProfileStartupStatus.cs" />
     <Compile Include="../../plugin/TurnBannerHoldRules.cs" Link="TurnBannerHoldRules.cs" />
     <Compile Include="../../plugin/TrackerSizing.cs" Link="TrackerSizing.cs" />
     <Compile Include="../../plugin/LocalOptionsRecovery.cs" Link="LocalOptionsRecovery.cs" />
+    <Compile Include="../../plugin/ClientEnum.cs" Link="ClientEnum.cs" />
     <Compile Include="../../plugin/BoardCornerLists.cs" Link="BoardCornerLists.cs" />
     <Compile Include="../../plugin/NativeVisualOwnership.cs" Link="NativeVisualOwnership.cs" />
   </ItemGroup>

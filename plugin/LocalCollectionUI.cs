@@ -18,6 +18,7 @@ internal sealed class LocalCollectionUI
     private string selectedDeck = "mage";
     private string draftName;
     private string draftHero;
+    private string draftFormat = LocalProfile.StandardFormat;
     private string collectionFilter = "All";
     private int collectionPage, catalogPage, draftPage;
     private bool actionBusy;
@@ -33,6 +34,7 @@ internal sealed class LocalCollectionUI
             compatibilityDraftId = saved.Id;
             draftName = saved.Name;
             draftHero = saved.Hero;
+            draftFormat = saved.Format ?? LocalProfile.StandardFormat;
             draftCards.AddRange(saved.Cards);
         }
         else
@@ -68,7 +70,7 @@ internal sealed class LocalCollectionUI
         if (!long.TryParse(selectedDeck.Substring("custom:".Length), NumberStyles.None, CultureInfo.InvariantCulture, out long id))
             throw new InvalidOperationException("Personal deck identity is invalid.");
         LocalCustomDeck saved = profile.GetDraft(id) ?? throw new InvalidOperationException("Personal deck no longer exists.");
-        return LocalDecks.Custom(saved.Name, saved.Hero, saved.Cards).WithSideboards(saved.Sideboards, true);
+        return LocalProfile.PlayableDeck(saved.Name, saved.Hero, saved.Cards, saved.Sideboards, saved.Format);
     }
 
     internal int PageFor(string screen) => screen == "Collection" ? collectionPage : screen == "DeckBuilder" ? catalogPage : 0;
@@ -367,6 +369,7 @@ internal sealed class LocalCollectionUI
         {
             draftName = saved.Name;
             draftHero = saved.Hero;
+            draftFormat = saved.Format ?? LocalProfile.StandardFormat;
             draftCards.Clear();
             draftCards.AddRange(saved.Cards);
         }
@@ -396,7 +399,7 @@ internal sealed class LocalCollectionUI
             return;
         }
         LocalCustomDeck saved = BoundDraft();
-        profile.SaveDraft(saved.Id, draftName, draftHero, draftCards.ToArray(), saved.SortOrder);
+        profile.SaveDraft(saved.Id, draftName, draftHero, draftCards.ToArray(), saved.SortOrder, format: draftFormat);
         selectedDeck = PersonalKey(saved.Id);
     }
 
@@ -430,6 +433,7 @@ internal sealed class LocalCollectionUI
     {
         if (!Owns(deck)) throw new InvalidOperationException("The local collection does not own this loaner list.");
         draftHero = deck.Hero;
+        draftFormat = LocalProfile.StandardFormat;
         draftName = "My " + HeroName(deck.Hero) + " Deck";
         draftCards.Clear();
         draftCards.AddRange(deck.CardIds);
@@ -452,12 +456,18 @@ internal sealed class LocalCollectionUI
         if (!ValidDraftName()) errors.Add("Name must be 1-32 visible characters");
 
         EngineCard hero = SabberStoneCore.Model.Cards.FromId(draftHero);
+        var touristClass = SabberStoneCore.Enums.CardClass.INVALID;
+        if (hero != null)
+        {
+            try { touristClass = LocalDecks.TouristClass(draftCards.Select(SabberStoneCore.Model.Cards.FromId), hero.Class); }
+            catch (InvalidOperationException error) { errors.Add(error.Message); }
+        }
+        var catalogById = DraftCatalogPool().ToDictionary(candidate => candidate.Id, StringComparer.Ordinal);
         foreach (var group in draftCards.GroupBy(id => id).OrderBy(group => group.Key, StringComparer.Ordinal))
         {
-            EngineCard card = LocalDecks.CustomCards.SingleOrDefault(candidate => candidate.Id == group.Key);
-            if (card == null) continue;
+            if (!catalogById.TryGetValue(group.Key, out EngineCard card)) continue;
             int count = group.Count();
-            if (hero == null || !LocalDecks.IsAllowedInDeck(card, hero.Class))
+            if (hero == null || !LocalDecks.IsAllowedInDeck(card, hero.Class, touristClass))
                 errors.Add("Wrong class: " + CardName(card) + " (" + card.Id + ")");
             int owned = Owned(card.Id);
             if (count > owned) errors.Add("Not owned: " + CardName(card) + " " + count + "/" + owned);
@@ -466,7 +476,7 @@ internal sealed class LocalCollectionUI
         }
         if (hero != null)
         {
-            try { LocalDecks.ValidateRunes(draftCards.Select(SabberStoneCore.Model.Cards.FromId), hero.Class); }
+            try { LocalDecks.ValidateRunes(draftCards.Select(SabberStoneCore.Model.Cards.FromId), hero.Class, touristClass); }
             catch (InvalidOperationException error) { errors.Add(error.Message); }
         }
         return errors;
@@ -484,12 +494,32 @@ internal sealed class LocalCollectionUI
         catch (InvalidOperationException) { return false; }
     }
 
-    private bool CanAdd(EngineCard card, int deckCount)
+    private SabberStoneCore.Enums.CardClass DraftTouristClass(EngineCard hero)
+    {
+        if (hero == null) return SabberStoneCore.Enums.CardClass.INVALID;
+        try { return LocalDecks.TouristClass(draftCards.Select(SabberStoneCore.Model.Cards.FromId), hero.Class); }
+        catch (InvalidOperationException) { return SabberStoneCore.Enums.CardClass.INVALID; }
+    }
+
+    private bool HasDraftTourist() =>
+        draftCards.Any(id => LocalDecks.IsTourist(SabberStoneCore.Model.Cards.FromId(id)));
+
+    private bool IsWildDraft() => draftFormat == LocalProfile.WildFormat;
+
+    private IEnumerable<EngineCard> DraftCatalogPool() =>
+        IsWildDraft() ? LocalDecks.WildDeckbuildingCards() : LocalDecks.CustomCards;
+
+    internal bool CanAdd(EngineCard card, int deckCount)
     {
         EngineCard hero = SabberStoneCore.Model.Cards.FromId(draftHero);
+        if (hero == null || card == null) return false;
+        bool inPool = IsWildDraft() ? LocalDecks.IsLegalWildCard(card.Id) : LocalDecks.IsCustomCard(card.Id);
+        if (!inPool) return false;
+        if (LocalDecks.IsTourist(card) && HasDraftTourist()) return false;
+        var touristClass = DraftTouristClass(hero);
         int size = card[(SabberStoneCore.Enums.GameTag)997];
         if (size <= 0) size = LocalDecks.DeckSize(draftCards);
-        return hero != null && LocalDecks.IsAllowedInDeck(card, hero.Class)
+        return LocalDecks.IsAllowedInDeck(card, hero.Class, touristClass)
             && deckCount < Owned(card.Id) && deckCount < LocalEconomy.PlayableCap(card) && draftCards.Count < size;
     }
 
@@ -500,10 +530,15 @@ internal sealed class LocalCollectionUI
         return Sort(LocalDecks.CustomCards.Where(card => collectionFilter == "All" || (hero != null && LocalDecks.IsAllowedInDeck(card, hero.Class))));
     }
 
-    private List<EngineCard> CatalogCards()
+    internal List<EngineCard> CatalogCards()
     {
         EngineCard hero = SabberStoneCore.Model.Cards.FromId(draftHero);
-        return Sort(LocalDecks.CustomCards.Where(card => hero != null && LocalDecks.IsAllowedInDeck(card, hero.Class)));
+        if (hero == null) return new List<EngineCard>();
+        var touristClass = DraftTouristClass(hero);
+        bool hasTourist = HasDraftTourist();
+        return Sort(DraftCatalogPool().Where(card => card != null
+            && LocalDecks.IsAllowedInDeck(card, hero.Class, touristClass)
+            && (!hasTourist || !LocalDecks.IsTourist(card) || draftCards.Contains(card.Id))));
     }
 
     private static List<EngineCard> Sort(IEnumerable<EngineCard> cards) => cards.OrderBy(card => card.Cost)

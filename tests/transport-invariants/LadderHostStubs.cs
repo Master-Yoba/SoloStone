@@ -40,6 +40,11 @@ internal static class NativeRunModes
     internal static bool FlushFailedStart() => true;
 }
 
+internal static class NativeDuelsMode
+{
+    internal static bool FlushFailedStart() => true;
+}
+
 internal sealed class LocalRewardSummary { internal string Body => ""; }
 internal static class LocalRewardPresentation
 {

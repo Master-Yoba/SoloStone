@@ -69,6 +69,76 @@ foreach (string pair in nativeAlternatives)
     if (!resolved) throw new Exception("Client " + clientLine + " cannot resolve " + string.Join(" ", columns));
 }
 Console.WriteLine("PASS " + clientLine + " exact alternatives (" + nativeAlternatives.Length + ")");
+var enumValueRows = File.ReadLines(manifestPath)
+    .Where(row => row.StartsWith("V\t", StringComparison.Ordinal)).ToArray();
+if (enumValueRows.Length == 0) throw new Exception("The binding manifest has no pinned client enum values");
+{
+    var clientAssemblies = new Dictionary<string, (PEReader Pe, MetadataReader Reader)>(StringComparer.OrdinalIgnoreCase);
+    try
+    {
+        foreach (string dll in Directory.GetFiles(gameReferences, "*.dll"))
+        {
+            var pe = new PEReader(File.OpenRead(dll));
+            if (!pe.HasMetadata) { pe.Dispose(); continue; }
+            var reader = pe.GetMetadataReader();
+            clientAssemblies[reader.GetString(reader.GetAssemblyDefinition().Name)] = (pe, reader);
+        }
+        var enumMismatches = new List<string>();
+        foreach (string row in enumValueRows)
+        {
+            var columns = row.Split('\t');
+            if (columns.Length != 5) { enumMismatches.Add("unreadable enum row: " + row); continue; }
+#if SOLOSTONE_MACOS
+            if (columns[2] == "PowerSource") continue;
+#endif
+            if (!clientAssemblies.TryGetValue(columns[1], out var target))
+            { enumMismatches.Add("Client " + clientLine + " missing assembly for " + row.Replace('\t', ' ')); continue; }
+            var reader = target.Reader;
+            var owner = reader.TypeDefinitions
+                .Where(handle => pairSignatures.GetTypeFromDefinition(reader, handle, 0) == columns[2])
+                .Select(reader.GetTypeDefinition).ToArray();
+            if (owner.Length != 1)
+            { enumMismatches.Add("Client " + clientLine + " missing enum " + columns[2] + " (" + columns[1] + ")"); continue; }
+            var field = owner[0].GetFields().Select(reader.GetFieldDefinition)
+                .SingleOrDefault(candidate => reader.GetString(candidate.Name) == columns[3]
+                    && (candidate.Attributes & FieldAttributes.Literal) != 0 && !candidate.GetDefaultValue().IsNil);
+            if (field.Equals(default(FieldDefinition)))
+            { enumMismatches.Add("Client " + clientLine + " missing enum member " + columns[2] + "." + columns[3]); continue; }
+            var constant = reader.GetConstant(field.GetDefaultValue());
+            var blob = reader.GetBlobReader(constant.Value);
+            string actual = constant.TypeCode switch {
+                ConstantTypeCode.SByte => blob.ReadSByte().ToString(System.Globalization.CultureInfo.InvariantCulture),
+                ConstantTypeCode.Byte => blob.ReadByte().ToString(System.Globalization.CultureInfo.InvariantCulture),
+                ConstantTypeCode.Int16 => blob.ReadInt16().ToString(System.Globalization.CultureInfo.InvariantCulture),
+                ConstantTypeCode.UInt16 => blob.ReadUInt16().ToString(System.Globalization.CultureInfo.InvariantCulture),
+                ConstantTypeCode.Int32 => blob.ReadInt32().ToString(System.Globalization.CultureInfo.InvariantCulture),
+                ConstantTypeCode.UInt32 => blob.ReadUInt32().ToString(System.Globalization.CultureInfo.InvariantCulture),
+                ConstantTypeCode.Int64 => blob.ReadInt64().ToString(System.Globalization.CultureInfo.InvariantCulture),
+                ConstantTypeCode.UInt64 => blob.ReadUInt64().ToString(System.Globalization.CultureInfo.InvariantCulture),
+                _ => "unknown"
+            };
+            if (actual != columns[4])
+                enumMismatches.Add("Client " + clientLine + " enum value mismatch: " + columns[2] + "." + columns[3] + "=" + columns[4] + " (client has " + actual + ")");
+        }
+        if (enumMismatches.Count != 0) throw new Exception(string.Join("\n", enumMismatches));
+    }
+    finally { foreach (var entry in clientAssemblies.Values) entry.Pe.Dispose(); }
+}
+Console.WriteLine("PASS " + clientLine + " client enum values (" + enumValueRows.Length + ")");
+
+var pickerCollection = MethodSignature(gameMetadata, "DeckPickerTrayDisplay", "NavigateToCollectionManager",
+    Array.Empty<string>(), "Void", signatures);
+var pickerCollectionCalls = Calls(game, gameMetadata, pickerCollection).ToList();
+int notifyBox = pickerCollectionCalls.IndexOf(("CollectionManager", "NotifyOfBoxTransitionStart"));
+if (notifyBox < 0 || pickerCollectionCalls.IndexOf(("SceneMgr", "SetNextMode")) <= notifyBox
+    || !Calls(game, gameMetadata, Method(gameMetadata, "DeckPickerTrayDisplay", "CollectionButtonPress"))
+        .Contains(("DeckPickerTrayDisplay", "NavigateToCollectionManager")))
+    throw new Exception("Picker My Collection must arm the Box before requesting the Collection scene.");
+var pickerCollectionIl = Instructions(game, pickerCollection).ToList();
+int requestMode = pickerCollectionIl.FindIndex(instruction => instruction.Target.Kind == HandleKind.MethodDefinition
+    && gameMetadata.GetString(gameMetadata.GetMethodDefinition((MethodDefinitionHandle)instruction.Target).Name) == "SetNextMode");
+if (requestMode < 1 || pickerCollectionIl[requestMode - 1].Op != OpCodes.Ldc_I4_1)
+    throw new Exception("Picker My Collection changed its force-reload argument.");
 
 var pageLocks = MethodSignature(gameMetadata, "CollectionPageDisplay", "UpdateCurrentPageCardLocks",
     new[] { "Boolean" }, "Void", signatures);
@@ -324,6 +394,7 @@ var hideFavor = Method(pluginMetadata, "NativeArena", "HideCrowdsFavor");
 if (!IlCalls.Calls(plugin.GetMethodBody(hideFavor.RelativeVirtualAddress).GetILBytes(), pluginMetadata).Contains("GameObject.SetActive"))
     throw new Exception("Offline Crowd's Favor must hide the banner object");
 var hooks = new[] {
+    ("DeckPickerTrayDisplay", "NavigateToCollectionManager", "NativeUIProbe", "AllowPickerCollection"),
     ("CollectionDeck", "SendChanges", "NativeArena", "ArenaDeckChanges"),
     ("CollectionManager", "GetHeroPremium", "NativeArena", "DraftHeroPremium"),
     ("DraftManager", "GetDraftPremium", "NativeArena", "DraftPremium"),
@@ -380,7 +451,9 @@ var hooks = new[] {
     ("GameMenu", "GetButtons", "NativeReportUI", "ListRow"),
     ("GameMenu", "Show", "NativeReportUI", "PrepareMenu"),
     ("GameMenu", "LayoutMenu", "NativeReportUI", "FitMenu"),
-    ("BnetBar", "HandleEscapeKey", "NativeReportUI", "BeforeEscape"),
+    ("BnetBar", "PositionBGGuideAndCurrencyFrame", "NativeBugButton", "BesideTheGear"),
+    ("BnetBarMenuButton", "ShowGameMenuTooltip", "NativeBugButton", "Tooltip"),
+    ("BnetBarMenuButton", "Update", "NativeBugButton", "SuppressCloneUpdate"),
     ("BnetBar", "HandleEscapeKey", "NativeStatsScreen", "BeforeEscape"),
     ("BnetBar", "HandleEscapeKey", "NativeProfileSelector", "BeforeEscape"),
     ("MulliganManager", "IsCoinCard", "ClientBridge", "RecognizeStartingCoin"),
@@ -403,10 +476,19 @@ var hooks = new[] {
     ("Gameplay", "OnBoardLoaded", "ClientBridge", "RetryBoardLoad"),
     ("ThinkEmoteManager", "Update", "ClientBridge", "AllowIdleThinkEmotes"),
     ("Actor", "UpdatePortraitTexture", "NativeCreationPortrait", "UseFirstDragonPortrait"),
+    ("ChoiceCardMgr", "DisplaySubOptions", "NativeChooseOneLayout", "UseCentredSlot"),
+    ("HistoryCard", "LoadTile", "NativeChoiceHistoryTile", "RestoreOptionPortrait"),
+    ("HistoryCard", "LoadTile", "NativeChoiceHistoryTile", "UsePlayedCardTile"),
     ("GameEntity", "NotifyOfMulliganInitialized", "NativeNpcPresence", "LoadEnemyEmoteHandler"),
     ("RemoteActionHandler", "CanReceiveEnemyEmote", "NativeNpcPresence", "CanReceiveEnemyEmote"),
     ("Player", "UpdateName", "NativeNpcPresence", "UpdateOpponentName"),
     ("DeckRule_CountCopiesOfEachCard", "GetCopiesInDeck", "NativeUIProbe", "LocalDeckCopyCount"),
+    ("DeckRule_IsClassCardOrNeutral", "Filter", "NativeTouristDeckRules", "LocalClassRuleFilter"),
+    ("DeckRule_IsClassCardOrNeutral", "CanAddToDeck", "NativeTouristDeckRules", "LocalClassRuleCanAdd"),
+    ("DeckRule_IsClassCardOrNeutral", "IsDeckValid", "NativeTouristDeckRules", "LocalClassRuleDeckValid"),
+    ("DeckRule_TouristLimit", "CanAddToDeck", "NativeTouristDeckRules", "LocalTouristLimitCanAdd"),
+    ("DeckRule_TouristLimit", "IsDeckValid", "NativeTouristDeckRules", "LocalTouristLimitDeckValid"),
+    ("CollectionManager", "StartEditingDeck", "NativeTouristDeckRules", "LogEditingDeckRuleset"),
     ("BnetBarMenuButton", "UpdateHighlight", "NativeUIProbe", "HiddenMenuHighlight"),
     ("Options", "GetBoolImpl", "NativeUIProbe", "OnboardingOption"),
     ("Options", "SetBool", "NativeUIProbe", "MarkRemoveCardTipSeen"),
@@ -489,6 +571,19 @@ var hooks = new[] {
     ("CollectionManager", "GetThemeShowing", "NativeClassicFormatUi", "CardInfoPaneTheme"),
     ("HeroPickerButton", "SetClassIcon", "NativeClassicFormatUi", "ClassicHeroIcon"),
     ("DeckPickerTrayDisplay", "Awake", "NativeClassicFormatUi", "AddClassicPages"),
+    ("DeckTrayDeckListContent", "GetActiveDecks", "NativeLoanerPicker", "CollectionDecks"),
+    ("CollectionDeckTray", "OnDeckCountUpdated", "NativeLoanerPicker", "CollectionCount"),
+    ("LoanerDeckDisplay", "ShowLoanerFTUENotification", "NativeLoanerPicker", "SkipTrialHint"),
+    ("LoanerDeckSelectButton", "OnDeckChoiceButtonClicked", "NativeLoanerPicker", "SelectionChanged"),
+    ("Network", "SendFreeDeckChoice", "NativeLoanerPicker", "NeverSend"),
+    ("FreeDeckMgr", "InitializeLoanerDeckData", "NativeLoanerPicker", "LoanerDeckData"),
+    ("DeckPickerTrayDisplay", "Awake", "NativeLoanerPicker", "BeforeTray"),
+    ("LoanerDeckDisplay", "Awake", "NativeLoanerPicker", "BeforePicker"),
+    ("DeckPickerTrayDisplay", "GetLastChosenDeckId", "NativeLoanerPicker", "PreferClassicLoaners"),
+    ("DeckPickerTrayDisplay", "SetupDeckPages", "NativeLoanerPicker", "OrdinaryPages"),
+    ("LoanerDeckDisplay", "TickDownEligibilityTimer", "NativeLoanerPicker", "SuppressTimer"),
+    ("LoanerDeckDisplay", "ConfirmDeckSelection", "NativeLoanerPicker", "Confirm"),
+    ("LoanerDeckDetailsController", "ShowPaginationFTUENotification", "NativeLoanerPicker", "PaginationHint"),
     ("SwitchFormatButton", "UpdateIcon", "NativeClassicFormatUi", "RestoreBadge"),
     ("SwitchFormatButton", "UpdateIcon", "NativeClassicFormatUi", "UpdateBadge"),
     ("Options", "SetFormatType", "NativeFormatLock", "StandardFormat"),
@@ -524,7 +619,9 @@ var hooks = new[] {
     ("GameMenu", "GetButtons", "NativeGameMenuTidy", "Tidy"),
     ("AlertPopup", "UpdateLayout", "NativeHelpUI", "WidenHelpText"),
     ("AlertPopup", "UpdateLayout", "NativeHelpUI", "FitHelpPopup"),
+#if !SOLOSTONE_MACOS // NativePowerSource only installs this Steam Deck hook in non-Mac builds.
     ("UnityTouchScreenService", "GetBatteryMode", "NativePowerSource", "AlwaysMains"),
+#endif
     ("GraphicsManager", "UpdateFramerateSettings", "NativePowerSource", "RememberRate"),
     ("GraphicsManager", "UpdateFramerateSettings", "NativePowerSource", "KeepRate"),
     ("MulliganManager", "BeginDealNewCards", "DeckLayout", "BeforeNativeTransition"),
@@ -549,6 +646,7 @@ var hooks = new[] {
     // parameter is checked against its original below, a prefix's ref bool __result against the original's return type.
     ("GameMgr", "FindGameWithHero", "NativeRunModes", "FindGameWithHero"),
     ("GameMgr", "FindGame", "NativeRunModes", "FindGame"),
+    ("GameMgr", "GetPostGameSceneMode", "NativeRunModes", "ReturnToAdventure"),
     ("AbsDeckPickerTrayDisplay", "OnPlayGameButtonReleased", "NativeRunModes", "PickerPlayReleased"),
     ("EndGameScreen", "Show", "NativeRunModes", "EndScreenShowing"),
     ("EndGameScreen", "Show", "NativeRunModes", "EndScreenShown"),
@@ -563,6 +661,7 @@ var hooks = new[] {
     ("AdventureConfig", "CanPlayMode", "NativeRunModes", "CanPlayMode"),
     ("AdventureConfig", "GetAdventurePlayerShouldSee", "NativeRunModes", "AdventurePlayerShouldSee"),
     ("AdventureChooserTray", "BackToGameModes", "NativeRunModes", "ChooserBackToModes"),
+    ("GuestHeroPickerTrayDisplay", "OnDestroy", "NativeRunModes", "ForgetGuestPickerNavigation"),
     ("AdventureProgressMgr", "OwnsWing", "NativeRunModes", "OwnsWing"),
     ("AdventureProgressMgr", "OwnsOneOrMoreAdventureWings", "NativeRunModes", "OwnsOneOrMoreWings"),
     ("AdventureProgressMgr", "IsWingEventActive", "NativeRunModes", "WingEventActive"),
@@ -582,6 +681,7 @@ var hooks = new[] {
     ("AdventureUtils", "IsAnomalyModeAvailable", "NativeRunModes", "AnomalyAvailable"),
     ("EndGameScreen", "ShouldMakeUtilRequests", "NativeRunModes", "NoUtilRequests"),
     ("AdventureUtils", "DisplayFirstChapterFreePopup", "NativeRunModes", "SuppressFreeChapterPopup"),
+    ("PopupDisplayManager", "ShowAnyOutstandingPopups", "NativeRunModes", "CompleteBookOutstandingPopups"),
     // Solo Brawls native Adventure shell (plugin/NativeAdventureShell.cs).
     ("AdventureScene", "Awake", "NativeAdventureShell", "BeforeAdventureSceneAwake"),
     ("AdventureDef", "Init", "NativeAdventureShell", "AfterAdventureDefInit"),
@@ -710,6 +810,8 @@ foreach (var (typeName, methodName, patchType, patchName) in hooks)
             new[] { "Dbf`1<CardHeroDbfRecord>" }, "Void", signatures),
         ("AdventureProgressMgr", "HasDefeatedScenario") => MethodSignature(gameMetadata, typeName, methodName,
             new[] { "Int32", "Boolean&" }, "Boolean", signatures),
+        ("PopupDisplayManager", "ShowAnyOutstandingPopups") => MethodSignature(gameMetadata, typeName, methodName,
+            new[] { "Action" }, "Void", signatures),
         _ => Method(gameMetadata, typeName, methodName)
     };
     var patch = Method(pluginMetadata, patchType, patchName);
@@ -741,7 +843,8 @@ foreach (var (typeName, methodName, patchType, patchName) in hooks)
         }
         else if (name == "__state")
         {
-            expected = patchName == "BeforeOpen" ? "Int32&" : "Boolean&";
+            expected = patchName == "BeforeOpen" || patchName == "UseCentredSlot" ? "Int32&"
+                : patchName == "StandardMode" ? "ValueTuple`2<Boolean,Boolean>&" : "Boolean&";
             if ((parameter.Attributes & ParameterAttributes.Out) == 0)
                 failures.Add(patchName + ": __state must be an out parameter owned by this invocation");
         }
@@ -851,9 +954,29 @@ foreach (string option in new[] { "HAS_SEEN_MULLIGAN", "HAS_SEEN_THE_COIN", "HAS
 if (TryEnumValue(gameMetadata, "ServerOptionFlag", "HAS_REMOVED_CARD_FROM_DECK") is not null
     && TryEnumValue(gameMetadata, "ServerOptionFlag", "HAS_REMOVED_CARD_FROM_DECK") != 68)
     failures.Add("ServerOptionFlag::HAS_REMOVED_CARD_FROM_DECK is no longer flag 68: re-check the remove-card tip persistence");
-foreach (string option in new[] { "HAS_SEEN_FORGE", "HAS_SEEN_FORGE_REVAMP", "HAS_SEEN_FORGE_REVAMP_UNDERGROUND" })
-    if (TryEnumValue(gameMetadata, "Option", option) == null)
-        failures.Add("Option::" + option + " missing (Arena first-visit slides are suppressed through it)");
+// #779: Option numbers differ between the client lines, so the plugin looks each option up by name (ClientEnum.Named).
+var pluginStrings = UserStrings(pluginMetadata);
+foreach (string option in new[] { "GFX_WIDTH", "GFX_HEIGHT", "GFX_TARGET_FRAME_RATE", "LAST_CUSTOM_DECK_CHOSEN", "FORMAT_TYPE",
+    "SPECTATOR_OPEN_JOIN", "HAS_DISABLED_PREMIUMS_THIS_DRAFT", "HAS_SEEN_FORGE", "HAS_SEEN_FORGE_REVAMP", "HAS_SEEN_FORGE_REVAMP_UNDERGROUND" })
+{
+    if (TryEnumValue(gameMetadata, "Option", option) == null) failures.Add("Option::" + option + " missing from the client");
+    if (!pluginStrings.Contains(option)) failures.Add("Option::" + option + " is not looked up by name in the built plugin");
+}
+foreach (var method in pluginMetadata.MethodDefinitions.Select(pluginMetadata.GetMethodDefinition).Where(method => method.RelativeVirtualAddress != 0))
+{
+    int lookups = 0;
+    foreach (var (op, target) in Instructions(plugin, method))
+    {
+        if (op != OpCodes.Call && op != OpCodes.Callvirt) continue;
+        if (GivesOption(pluginMetadata, target, pairSignatures)) lookups++;
+        else if (TakesOption(pluginMetadata, target, pairSignatures) && --lookups < 0)
+        {
+            failures.Add(pluginMetadata.GetString(pluginMetadata.GetTypeDefinition(method.GetDeclaringType()).Name) + "."
+                + pluginMetadata.GetString(method.Name) + " passes the client an Option number baked in at build time; use ClientEnum.Named");
+            break;
+        }
+    }
+}
 var finalizer = Method(pluginMetadata, "NativeUIProbe", "FinishLocalReorder");
 var finalizerSignature = finalizer.DecodeSignature(signatures, (object)null);
 var finalizerParameters = Parameters(pluginMetadata, finalizer);
@@ -865,14 +988,30 @@ if (finalizerSignature.ReturnType != "Exception" || finalizerParameters.Length !
     || pluginMetadata.GetString(finalizerParameters[2].Name) != "__state"
     || finalizerSignature.ParameterTypes[2] != "Boolean")
     failures.Add("FinishLocalReorder: invalid Harmony finalizer signature");
+if (!Calls(game, gameMetadata, Method(gameMetadata, "DeckPickerTrayDisplay", "SetSelectionAndPageFromOptions"))
+        .Contains(("DeckPickerTrayDisplay", "GetLastChosenDeckId"))
+    || !Calls(plugin, pluginMetadata, Method(pluginMetadata, "NativeLoanerPicker", "PreferClassicLoaners"))
+        .Contains(("NativeUIProjection", "InitialPlayDeck"))
+    || !Calls(plugin, pluginMetadata, Method(pluginMetadata, "NativeLoanerPicker", "PreferClassicLoaners"))
+        .Contains(("NativeUIProjection", "RememberedLoanerTemplateId")))
+    failures.Add("Classic landing page and post-restart loaner selection must use the native selection lookup");
+// A retired format has no projected page, but the other group still belongs on its own page.
+if (!Calls(plugin, pluginMetadata, Method(pluginMetadata, "NativeLoanerPicker", "OrdinaryPages"))
+        .Contains(("NativeLoanerPicker", "get_Ready")))
+    failures.Add("OrdinaryPages must check picker availability independently of the current projection");
+if (Calls(plugin, pluginMetadata, Method(pluginMetadata, "NativeLoanerPicker", "ReloadPlay"))
+        .Contains(("NativeLoanerPicker", "get_Ready"))
+    || (Method(pluginMetadata, "NativeLoanerPicker", "Withdraw").ImplAttributes & MethodImplAttributes.NoInlining) == 0)
+    failures.Add("Classic control loss must refresh ordinary pages safely without inlining optional loaner types");
 // #37: the picker switch's finalizer clears the single-use switch flag even when the native body throws.
 var modeDone = Method(pluginMetadata, "NativeFormatLock", "StandardModeDone");
 var modeDoneSignature = modeDone.DecodeSignature(signatures, (object)null);
 var modeDoneParameters = Parameters(pluginMetadata, modeDone);
-if (modeDoneSignature.ReturnType != "Exception" || modeDoneParameters.Length != 3
+if (modeDoneSignature.ReturnType != "Exception" || modeDoneParameters.Length != 4
     || pluginMetadata.GetString(modeDoneParameters[0].Name) != "__instance" || modeDoneSignature.ParameterTypes[0] != "DeckPickerTrayDisplay"
     || pluginMetadata.GetString(modeDoneParameters[1].Name) != "__exception" || modeDoneSignature.ParameterTypes[1] != "Exception"
     || pluginMetadata.GetString(modeDoneParameters[2].Name) != "__0" || modeDoneSignature.ParameterTypes[2] != "VisualsFormatType"
+    || pluginMetadata.GetString(modeDoneParameters[3].Name) != "__state" || modeDoneSignature.ParameterTypes[3] != "ValueTuple`2<Boolean,Boolean>"
     || !File.ReadAllText(Path.Combine(root, "plugin/NativeFormatLock.cs")).Contains("finalizer: new HarmonyMethod(typeof(NativeFormatLock), nameof(StandardModeDone))"))
     failures.Add("NativeFormatLock.StandardModeDone: invalid Harmony finalizer signature or registration");
 var pendingSend = Method(gameMetadata, "CollectionDeck", "SendChangesIfPending");
@@ -1941,6 +2080,7 @@ foreach (var contract in new[] {
     ("SceneMgr", "IsSceneLoaded", Array.Empty<string>(), "Boolean"),
     ("SceneMgr", "IsTransitionNowOrPending", Array.Empty<string>(), "Boolean"),
     ("PopupDisplayManager", "get_RewardPopups", Array.Empty<string>(), "RewardPopups"),
+    ("PopupDisplayManager", "ShowAnyOutstandingPopups", new[] { "Action" }, "Void"),
     ("RewardData", "LoadRewardObject", new[] { "DelOnRewardLoaded" }, "Void"),
     ("DelOnRewardLoaded", "Invoke", new[] { "Reward", "Object" }, "Void"),
     ("RewardPopups", "DisplayRewardObject", new[] { "Reward", "DelOnShownWithPunch" }, "Boolean"),
@@ -2053,11 +2193,27 @@ try
     int leave = At(back, "NativeModesMenu.Open");
     if (!back.Contains("AdventureDungeonCrawlDisplay.Get") || showing < 0 || mat < showing || leave < mat)
         failures.Add("Dungeon Run: the navigation Back handler must ask for the run screen and its play mat's state before it leaves for the Modes screen");
-    // The run screen's own Back leaves without the client's navigation, which is what pops the display's handler off its
-    // stack: a destroyed display that keeps its handler there answers false forever and blocks every Back under it (#494).
-    var forget = Body(Method(pluginMetadata, "NativeRunModes", "ForgetDisplayNavigation"));
-    if (!forget.Contains("AdventureDungeonCrawlDisplay.Get") || !forget.Contains("Navigation.RemoveHandler"))
-        failures.Add("Dungeon Run: the display's OnDestroy must drop the run screen's stranded Back handler from the navigation stack (#494)");
+    // Both desktop Back buttons rely on the same client stack. The teardown hooks remove the original static delegates.
+    foreach (var (owner, callback) in new[] {
+        ("AdventureDungeonCrawlDisplay", "OnNavigateBack"),
+        ("AdventureDungeonCrawlDisplay", "OnNavigateBackFromCurrentLoadoutState"),
+        ("GuestHeroPickerTrayDisplay", "OnNavigateBack")
+    })
+    {
+        var handler = MethodSignature(gameMetadata, owner, callback, Array.Empty<string>(), "Boolean", signatures);
+        if ((handler.Attributes & MethodAttributes.Static) == 0)
+            failures.Add(owner + "." + callback + " must be a static Back handler (#494)");
+    }
+    if (!File.ReadLines(manifestPath).Contains("M\tAssembly-CSharp\tAdventureDungeonCrawlDisplay\tOnNavigateBackFromCurrentLoadoutState\tSystem.Boolean()"))
+        failures.Add("Dungeon Run: the loadout Back delegate needs an exact client binding (#494)");
+    if (Body(Method(pluginMetadata, "NativeRunModes", "ForgetDisplayNavigation")).Count(call => call == "Navigation.RemoveHandler") != 2
+        || !Body(Method(pluginMetadata, "NativeRunModes", "ForgetGuestPickerNavigation")).Contains("Navigation.RemoveHandler"))
+        failures.Add("Dungeon Run: teardown must remove both crawl handlers and the guest picker handler (#494)");
+    if (!Calls(game, gameMetadata, Method(gameMetadata, "AdventureChooserTray", "Start")).Contains(("Navigation", "PushUnique"))
+        || !Calls(game, gameMetadata, Method(gameMetadata, "AdventureChooserTray", "OnBackButton")).Contains(("Navigation", "GoBack"))
+        || !Calls(game, gameMetadata, Method(gameMetadata, "AdventureChooserTray", "OnNavigateBack")).Contains(("AdventureChooserTray", "BackToGameModes"))
+        || !Calls(game, gameMetadata, Method(gameMetadata, "AdventureLocationSelectBook", "OnBackButtonPress")).Contains(("Navigation", "GoBack")))
+        failures.Add("Solo Adventures: the desktop chooser and chapter book must use the native Back stack (#494)");
     // The client reads Retire support once to wire the click and again when it shows the resumed run.
     const string retireGetter = "AdventureDataDbfRecord.get_DungeonCrawlIsRetireSupported";
     List<string> DisplayCalls(string name) => IlCalls.Calls(game.GetMethodBody(Method(gameMetadata, "AdventureDungeonCrawlDisplay", name).RelativeVirtualAddress).GetILBytes(), gameMetadata);
@@ -2090,8 +2246,22 @@ try
 catch (Exception error) { failures.Add("Dungeon Run: the plugin's run mode glue changed: " + error.Message); }
 PackHookIlChecks.Run(gameReferences, (ok, message) => { if (!ok) failures.Add(message); });
 TouchUiTranspilerChecks.Run(gameReferences, (ok, message) => { if (!ok) failures.Add(message); });
+using (var imgui = new PEReader(File.OpenRead(Path.Combine(gameReferences, "UnityEngine.IMGUIModule.dll"))))
+{
+    var imguiMetadata = imgui.GetMetadataReader();
+    foreach (string accessor in new[] { "get_font", "set_font" })
+    {
+        var method = imguiMetadata.TypeDefinitions.Select(imguiMetadata.GetTypeDefinition)
+            .Single(t => imguiMetadata.GetString(t.Namespace) == "UnityEngine" && imguiMetadata.GetString(t.Name) == "GUISkin")
+            .GetMethods().Select(imguiMetadata.GetMethodDefinition)
+            .SingleOrDefault(m => imguiMetadata.GetString(m.Name) == accessor);
+        if (method.Equals(default(MethodDefinition)) || method.RelativeVirtualAddress == 0
+            || (method.Attributes & MethodAttributes.MemberAccessMask) != MethodAttributes.Public)
+            failures.Add("UnityEngine.GUISkin." + accessor + " must be a public method with a body for CJK/Thai IMGUI font borrowing");
+    }
+}
 if (failures.Count != 0) throw new Exception(string.Join("\n", failures));
-Console.WriteLine("PASS native pack, deck, reward, crafting and onboarding hooks, scoped login sites, card audit APIs and reconcile contract against pinned metadata");
+Console.WriteLine("PASS native pack, deck, reward, crafting and onboarding hooks, scoped login sites, card audit APIs, GUISkin font accessors and reconcile contract against pinned metadata");
 
 static IEnumerable<MethodDefinitionHandle> CallHandles(PEReader pe, MethodDefinition method) =>
     Instructions(pe, method).Where(instruction => (instruction.Op == OpCodes.Call || instruction.Op == OpCodes.Callvirt)
@@ -2269,6 +2439,25 @@ static FieldDefinitionHandle FieldHandle(MetadataReader reader, string typeName,
 {
     return reader.TypeDefinitions.Select(reader.GetTypeDefinition).Where(t => reader.GetString(t.Name) == typeName)
         .SelectMany(type => type.GetFields()).Single(field => reader.GetString(reader.GetFieldDefinition(field).Name) == fieldName);
+}
+// A plugin call that returns an Option: ClientEnum.Named<Option>, or a plugin member that wraps it.
+static bool GivesOption(MetadataReader reader, EntityHandle call, TypeNames signatures) => call.Kind switch {
+    HandleKind.MethodSpecification => reader.GetMethodSpecification((MethodSpecificationHandle)call) is var generic
+        && generic.Method.Kind == HandleKind.MethodDefinition
+        && reader.GetString(reader.GetMethodDefinition((MethodDefinitionHandle)generic.Method).Name) == "Named"
+        && generic.DecodeSignature(signatures, (object)null).SequenceEqual(new[] { "Option" }),
+    HandleKind.MethodDefinition => reader.GetMethodDefinition((MethodDefinitionHandle)call).DecodeSignature(signatures, (object)null).ReturnType == "Option",
+    _ => false
+};
+// A client call that takes an Option: a parameter of that type, or an entry of a map keyed by it.
+static bool TakesOption(MetadataReader reader, EntityHandle call, TypeNames signatures)
+{
+    if (call.Kind == HandleKind.MethodSpecification) call = reader.GetMethodSpecification((MethodSpecificationHandle)call).Method;
+    if (call.Kind != HandleKind.MemberReference) return false;
+    var member = reader.GetMemberReference((MemberReferenceHandle)call);
+    var parameters = member.DecodeMethodSignature(signatures, (object)null).ParameterTypes;
+    return parameters.Contains("Option") || parameters.Contains("!0") && member.Parent.Kind == HandleKind.TypeSpecification
+        && signatures.GetTypeFromSpecification(reader, null, (TypeSpecificationHandle)member.Parent, 0).Contains("<Option,");
 }
 static HashSet<string> UserStrings(MetadataReader reader)
 {

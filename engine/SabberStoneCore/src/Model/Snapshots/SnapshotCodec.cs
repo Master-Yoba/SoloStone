@@ -20,6 +20,10 @@ namespace SabberStoneCore.Model.Snapshots
     {
         private const int MaxItems = 1000000;
         internal const int MaxBytes = 64 * 1024 * 1024;
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<Type, Array> EmptyArrays =
+            new System.Collections.Concurrent.ConcurrentDictionary<Type, Array>();
+        private static Array EmptyArray(Type element) =>
+            EmptyArrays.GetOrAdd(element, t => (Array)typeof(Array).GetMethod(nameof(Array.Empty)).MakeGenericMethod(t).Invoke(null, null));
         private readonly Dictionary<object, int> _written = new Dictionary<object, int>(ReferenceEquality.Instance);
         private readonly List<object> _read = new List<object>();
         private readonly ContinuationRegistry _continuations = ContinuationRegistry.Instance.Value;
@@ -270,7 +274,7 @@ namespace SabberStoneCore.Model.Snapshots
             // Legacy card scripts use reference equality (notably Kazakus exclusion sampling).
             // Only generated cards are materialized; catalogue identities must stay canonical.
             if (value is Card card && (ReferenceEquals(card, Card.CardGame) || ReferenceEquals(card, Card.CardPlayer) ||
-                ReferenceEquals(card, Cards.FromId(card.Id))))
+                (Cards.TryFromId(card.Id, out Card registered) && ReferenceEquals(card, registered))))
             {
                 _writer.Write((byte)Kind.CardDefinition);
                 _writer.Write(ReferenceEquals(card, Card.CardGame) ? "$game" : ReferenceEquals(card, Card.CardPlayer) ? "$player" : card.Id);
@@ -303,6 +307,8 @@ namespace SabberStoneCore.Model.Snapshots
                 }
                 return;
             }
+            if (value is Array emptyArray && emptyArray.Length == 0 && type == type.GetElementType().MakeArrayType())
+                value = EmptyArray(type.GetElementType());
             if (_written.TryGetValue(value, out int id))
             {
                 _writer.Write((byte)Kind.Reference);
@@ -463,7 +469,7 @@ namespace SabberStoneCore.Model.Snapshots
                 bool readOnly = readOnlyDictionary || generic == typeof(System.Collections.ObjectModel.ReadOnlyCollection<>);
                 Type mutableType = readOnlyDictionary ? typeof(Dictionary<,>).MakeGenericType(type.GetGenericArguments()) :
                     readOnly ? typeof(List<>).MakeGenericType(element) : type;
-                object collection = type.IsArray ? Array.CreateInstance(element, count) :
+                object collection = type.IsArray ? (count == 0 ? EmptyArray(element) : Array.CreateInstance(element, count)) :
                     Activator.CreateInstance(mutableType);
                 object result = readOnly ? Activator.CreateInstance(type, collection) : collection;
                 // Decode into scratch storage; every alias/callback sees the carried service instead.

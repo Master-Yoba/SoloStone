@@ -171,7 +171,7 @@ namespace SabberStoneCore.Model.Events
                     var frame = SuspendedEffect;
                     var choice = controller.Choice;
                     bool ordered = EffectFrameRecipes.Resolve(frame.RecipeKey)[frame.NextStep - 1]
-                        is SelectEntityThenContinueTask selector && selector.Spec != null;
+                        is SelectEntityThenContinueTask selector && selector.Spec != null && !selector.Spec.RandomizeAutomatic;
                     ResumeEffect(game, ordered && controller[Actions.AutoPlayRules.Active] == 0
                         ? choice.Choices[0] : choice.Choices.Choose(game.Random));
                 }
@@ -210,8 +210,8 @@ namespace SabberStoneCore.Model.Events
             if (step is DiscoverEntitiesWithDarkGiftThenContinueTask)
             {
                 var chosen = game.IdEntityDic[selected];
-                Actions.Generic.Draw(game.ControllerById(frame.ControllerId), chosen);
-                DarkGifts.ResolveSweetDreams(chosen);
+                chosen = Actions.Generic.Draw(game.ControllerById(frame.ControllerId), chosen);
+                if (chosen != null) DarkGifts.ResolveSweetDreams(chosen);
             }
             frame.Choose(game, selected);
             if (repeat) frame.NextStep--;
@@ -269,6 +269,7 @@ namespace SabberStoneCore.Model.Events
                     frame.SourceId == game.Player1.Id ? game.Player1 : frame.SourceId == game.Player2.Id ? game.Player2 : game.IdEntityDic[frame.SourceId];
                 var target = frame.TargetId == 0 ? null : game.IdEntityDic[frame.TargetId];
                 target = Actions.GeneratedDefinitionRules.RecipeTarget(frame.RecipeKey, source, target);
+                target = Actions.HeroSwapRules.ResolvePhaseHero(target);
                 var task = steps[frame.NextStep++];
                 if (task is SuspendableTask nested)
                 {

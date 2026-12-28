@@ -25,12 +25,12 @@ internal static class CatrinaMuerteProof
     {
         var nonUndeadOnly = WildGame();
         var p1 = nonUndeadOnly.Player1;
-        var wisp = Summon(p1, "CS2_231");
-        Kill(nonUndeadOnly, wisp);
+        var nonUndead1 = Summon(p1, "CS2_182");
+        Kill(nonUndeadOnly, nonUndead1);
         var catrina1 = Summon(p1, "DAL_721");
         Core2026Proof.Check(catrina1.Card.Cost == 7 && catrina1.IsRace(Race.UNDEAD),
             "Catrina Muerte has cost 7 and Race.UNDEAD");
-        Core2026Proof.Check(catrina1.Card.Text == "[x]At the end of your turn,\nresurrect another friendly\nUndead minion.",
+        Core2026Proof.Check(catrina1.Card.Text == "At the end of your turn, resurrect another friendly Undead minion.",
             "Catrina Muerte displays updated Undead rework text");
         End(nonUndeadOnly);
         Core2026Proof.Check(p1.BoardZone.Count == 1 && p1.BoardZone[0].Id == catrina1.Id,
@@ -47,7 +47,7 @@ internal static class CatrinaMuerteProof
 
         var mixedDeaths = WildGame();
         var p = mixedDeaths.Player1;
-        var nonUndead = Summon(p, "CS2_231");
+        var nonUndead = Summon(p, "CS2_182");
         var deadCatrina2 = Summon(p, "DAL_721");
         var undead = Summon(p, "CORE_EX1_012");
         Core2026Proof.Check(undead.IsRace(Race.UNDEAD), "Core Bloodmage Thalnos has Race.UNDEAD in fixture");

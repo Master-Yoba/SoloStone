@@ -16,10 +16,14 @@ internal static partial class PoweredUpGlowTests
             var match = new NativeMatch((id, message) => {
                 if (id == 17 && message is PegasusGame.EntityChoices choices && choices.PlayerId == 1) opening = choices;
             }) { StartingPlayer = first };
-            var deck = new[] { "SW_028", "TLC_830", "SW_031", "UNG_942", "SW_322", "TLC_EVENT_400" }
-                .Concat(Enumerable.Repeat("CS2_182", 24)).Select(Cards.FromId).ToList();
-            typeof(NativeMatch).GetField("playerCards", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
-                .SetValue(match, deck);
+            var questIds = new[] { "SW_028", "TLC_830", "SW_031", "UNG_942", "SW_322", "TLC_EVENT_400" }
+                .Concat(Enumerable.Repeat("CS2_182", 24)).ToArray();
+            var draftedDeck = new LocalDeck("quests", "quests", "HERO_08", "Bot", "", DeckStyle.Value, Array.Empty<string>(), questIds, drafted: true);
+            var oppDrafted = new LocalDeck("opp", "opp", "HERO_08", "Bot", "", DeckStyle.Value, Array.Empty<string>(), Enumerable.Repeat("CS2_182", 30).ToArray(), drafted: true);
+            var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+            typeof(NativeMatch).GetField("playerDeck", flags).SetValue(match, draftedDeck);
+            typeof(NativeMatch).GetField("opponentDeck", flags).SetValue(match, oppDrafted);
+            typeof(NativeMatch).GetField("playerCards", flags).SetValue(match, questIds.Select(Cards.FromId).ToList());
             match.Start();
             var ids = opening.Entities.Select(id => match.Game.IdEntityDic[id].Card.Id).Where(id => id != "GAME_005").ToList();
             Check(ids.Count == (first == 1 ? 3 : 4) && ids.Take(2).All(id => id == "TLC_830" || id == "UNG_942")
@@ -103,6 +107,35 @@ internal static partial class PoweredUpGlowTests
             && rush.Entries.Any(e => e.HasTagChange && e.TagChange.Entity == brewer.Id
                 && e.TagChange.Tag == (int)GameTag.ATTACKABLE_BY_RUSH && e.TagChange.Value == 1),
             "Kindred publishes Rush with a legal minion attack");
-        Console.WriteLine("PASS Wild replay and Storm admission, dynamic Highlander hand glow");
+
+        // All 13 Tourists pass native PLAY admission rule R7 (including Vol'jin 2-target, Maestra Discover, Mistah Vistah Objective).
+        string[] tourists = {
+            "VAC_336", "VAC_340", "VAC_413", "VAC_424", "VAC_437", "VAC_450", "VAC_501",
+            "VAC_503", "VAC_507", "VAC_519", "VAC_957", "WORK_013", "WORK_063"
+        };
+        foreach (string touristId in tourists)
+        {
+            var tf = new Fixture();
+            var tp = tf.Player;
+            tf.Mana(10);
+            if (touristId == "VAC_957")
+            {
+                tf.Summon("CS2_231", tp);
+                tf.Summon("CS2_200", tp.Opponent);
+            }
+            if (touristId == "WORK_063")
+            {
+                tf.Draw("CS2_024");
+                tf.Draw("CS2_032");
+            }
+            tf.Process(PlayCardTask.Any(tp, tf.Draw(touristId)));
+            int guard = 0;
+            while (tp.Choice != null && guard++ < 4)
+                tf.Process(ChooseTask.Pick(tp, tp.Choice.Choices[0]));
+            Check(tp.Choice == null, touristId + " completes all choices");
+            Check(!NativeAdmission.ValidatePackets(tf.Packets.Select(packet => packet.List)).Any(f => f.Rule == "R7"),
+                touristId + " passes native PLAY admission rule R7");
+        }
+        Console.WriteLine("PASS Wild replay, Storm admission, dynamic Highlander hand glow, and all 13 Tourists R7");
     }
 }

@@ -22,10 +22,13 @@ static void CheckCollection(LocalProfile profile, int classicCount, int classicC
         c.Rarity == Rarity.FREE).ToDictionary(c => c.Id, c => c.MaxAllowedInDeck);
     Check(freeClassic.All(entry => owned.TryGetValue(entry.Key, out int copies) && copies == entry.Value),
         "free Classic grants match the installed catalog");
-    var classic = owned.Where(entry => !LocalCardCatalog.IsCore(entry.Key) && !freeClassic.ContainsKey(entry.Key)).ToArray();
+    var freeLegacy = LocalDecks.FreeLegacyIds.ToDictionary(id => id, _ => 2, StringComparer.Ordinal);
+    Check(freeLegacy.All(entry => owned.TryGetValue(entry.Key, out int copies) && copies == entry.Value),
+        "free Legacy grants match the installed catalog");
+    var classic = owned.Where(entry => !LocalCardCatalog.IsCore(entry.Key) && !freeClassic.ContainsKey(entry.Key) && !freeLegacy.ContainsKey(entry.Key)).ToArray();
     var core = LocalCoreProgression.Owned(profile.ClassXp);
     Check(classic.Length == classicCount && classic.Sum(entry => entry.Value) == classicCopies
-        && owned.Count == classicCount + core.Count + freeClassic.Count
+        && owned.Count == classicCount + core.Count + freeClassic.Count + freeLegacy.Count
         && core.All(entry => owned.TryGetValue(entry.Key, out int copies) && copies == entry.Value), message);
 }
 static void Reject(Action action, string message)
@@ -762,6 +765,86 @@ try
             ui.DraftCardIds.Split(',').OrderBy(id => id, StringComparer.Ordinal)
                 .SequenceEqual(LocalDecks.Get("paladin").CardIds.OrderBy(id => id, StringComparer.Ordinal)),
             "fresh profile reset did not restore the selected owned Paladin loaner");
+
+        // Tourist draft support in production parameterless LocalCollectionUI.CatalogCards() and CanAdd() (Wild vs Standard).
+        using (LocalDecks.WithTestAdmittedWildCards("VAC_558"))
+        {
+            // Standard draft must see only Standard cards (never Wild Tourists or Wild visited-class cards).
+            var stdCatalogIds = ui.CatalogCards().Select(c => c.Id).ToHashSet(StringComparer.Ordinal);
+            Check(!stdCatalogIds.Contains("VAC_424") && !stdCatalogIds.Contains("VAC_558") && !stdCatalogIds.Contains("WORK_063"),
+                "Standard draft parameterless CatalogCards() excludes Wild Tourists and Wild visited-class cards");
+
+            string wildUiPath = Path.Combine(root, "ui-wild-tourist.xml");
+            SeedClassicStarter(wildUiPath);
+            using (var wildStore = new LocalProfile(wildUiPath))
+            {
+                var neutralPairs = new[] {
+                    "CS2_179", "CS2_182", "CS2_200", "CS2_222", "CS2_120", "CS2_171", "CS2_172",
+                    "CS2_173", "EX1_015", "EX1_019", "EX1_096", "EX1_066", "EX1_007", "EX1_556"
+                }.SelectMany(id => new[] { id, id }).ToArray(); // 28 cards
+                wildStore.CommitChange(next =>
+                {
+                    foreach (var grp in neutralPairs.Concat(new[] { "VAC_424", "VAC_558", "WORK_063", "VAC_507", "CS2_093", "CS2_108" })
+                        .GroupBy(id => id, StringComparer.Ordinal))
+                    {
+                        var row = next.Collection.SingleOrDefault(c => c.Id == grp.Key);
+                        int need = Math.Min(grp.Count(), LocalEconomy.PlayableCap(SabberStoneCore.Model.Cards.FromId(grp.Key)));
+                        if (row == null) next.Collection.Add(new LocalCardCount { Id = grp.Key, Count = need, Acquired = need });
+                        else { row.Count = Math.Max(row.Count, need); row.Acquired = Math.Max(row.Acquired, need); }
+                    }
+                    return true;
+                });
+                var wildDraft = wildStore.CreateDraft("Raylla Wild", "HERO_08", LocalProfile.WildFormat);
+                var wild29 = new[] { "VAC_424" }.Concat(neutralPairs).ToArray();
+                wildStore.SaveDraft(wildDraft.Id, "Raylla Wild", "HERO_08", wild29, wildDraft.SortOrder, format: LocalProfile.WildFormat);
+
+                var wildUi = new LocalCollectionUI(wildStore);
+                var visitedPaladin1905 = SabberStoneCore.Model.Cards.FromId("VAC_558");
+                var secondMageTourist = SabberStoneCore.Model.Cards.FromId("WORK_063");
+                var paladinTourist = SabberStoneCore.Model.Cards.FromId("VAC_507");
+                var non1905Paladin = SabberStoneCore.Model.Cards.FromId("CS2_093");
+                var unrelatedWarrior = SabberStoneCore.Model.Cards.FromId("CS2_108");
+
+                Check(wildUi.CanAdd(visitedPaladin1905, 0), "Wild LocalCollectionUI.CanAdd allows visited-class ISLAND_VACATION card with Tourist");
+                Check(!wildUi.CanAdd(secondMageTourist, 0), "Wild LocalCollectionUI.CanAdd rejects a second same-class Tourist");
+                Check(!wildUi.CanAdd(paladinTourist, 0), "Wild LocalCollectionUI.CanAdd rejects a visited-class Tourist");
+                Check(!wildUi.CanAdd(non1905Paladin, 0), "Wild LocalCollectionUI.CanAdd rejects non-1905 visited-class card");
+                Check(!wildUi.CanAdd(unrelatedWarrior, 0), "Wild LocalCollectionUI.CanAdd rejects unrelated class card");
+                Check(!ui.CanAdd(visitedPaladin1905, 0), "Standard LocalCollectionUI.CanAdd rejects Wild-only cards");
+
+                var wildCatalogIds = wildUi.CatalogCards().Select(c => c.Id).ToHashSet(StringComparer.Ordinal);
+                Check(wildCatalogIds.Contains("VAC_424") && wildCatalogIds.Contains("VAC_558") && wildCatalogIds.Contains("CS2_029"),
+                    "Wild draft parameterless CatalogCards() includes admitted Wild Tourist, visited-class 1905 card, and hero cards");
+                Check(!wildCatalogIds.Contains("WORK_063") && !wildCatalogIds.Contains("VAC_507"),
+                    "Wild draft parameterless CatalogCards() excludes additional Tourists");
+                Check(!wildCatalogIds.Contains("CS2_093") && !wildCatalogIds.Contains("CS2_108"),
+                    "Wild draft parameterless CatalogCards() excludes non-1905 visited-class and unrelated class cards");
+
+                // Loading a Standard loaner switches catalog/CanAdd to Standard; ResetDraft restores Wild format, catalog, and CanAdd.
+                wildUi.LoadLoaner(0);
+                var afterLoanerIds = wildUi.CatalogCards().Select(c => c.Id).ToHashSet(StringComparer.Ordinal);
+                Check(!afterLoanerIds.Contains("VAC_424") && !afterLoanerIds.Contains("VAC_558") && !wildUi.CanAdd(visitedPaladin1905, 0),
+                    "LoadLoaner switches draft catalog and CanAdd to Standard");
+                wildUi.ResetDraft();
+                var afterResetIds = wildUi.CatalogCards().Select(c => c.Id).ToHashSet(StringComparer.Ordinal);
+                Check(afterResetIds.Contains("VAC_424") && afterResetIds.Contains("VAC_558")
+                    && !afterResetIds.Contains("WORK_063") && !afterResetIds.Contains("VAC_507")
+                    && wildUi.CanAdd(visitedPaladin1905, 0) && !wildUi.CanAdd(secondMageTourist, 0),
+                    "ResetDraft restores Wild format so CatalogCards() and CanAdd() return to Wild Tourist rules");
+
+                // Complete 30-card Wild Tourist deck resolves cleanly through SelectCustom() + ResolveSelectedDeck().
+                var wild30 = new[] { "VAC_424", "VAC_558" }.Concat(neutralPairs).ToArray();
+                wildStore.SaveDraft(wildDraft.Id, "Raylla Wild", "HERO_08", wild30, wildDraft.SortOrder, format: LocalProfile.WildFormat);
+                wildUi.ResetDraft();
+                Check(wildUi.DraftValid && wildUi.DraftCount == 30, "complete 30-card Wild Tourist draft validates in LocalCollectionUI");
+                wildUi.SelectCustom();
+                var resolvedWild = wildUi.ResolveSelectedDeck();
+                Check(resolvedWild.IsWild && resolvedWild.Hero == "HERO_08"
+                    && resolvedWild.CardIds.Contains("VAC_424") && resolvedWild.CardIds.Contains("VAC_558")
+                    && resolvedWild.Build().Count == 30,
+                    "ResolveSelectedDeck() resolves saved Wild Tourist deck via PlayableDeck");
+            }
+        }
     }
 
     Check(LocalProfile.NextStars(0, "Lost") == 0, "Bronze loss");

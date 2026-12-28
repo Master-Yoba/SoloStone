@@ -41,7 +41,9 @@ public static class LocalCrafting
         Cards.All.ToDictionary(card => card.Id, StringComparer.Ordinal);
     private static readonly HashSet<string> CraftableIds = new HashSet<string>(
         // Fabled primaries and sideboard owners are ordinary legendaries here (owner 2026-10-30).
-        LocalShop.StandardCollectionCards.Concat(LocalDecks.ClassicCards.Value).Concat(LocalDecks.WildCards.Value).Select(card => card.Id), StringComparer.Ordinal);
+        LocalShop.StandardCollectionCards.Concat(LocalDecks.ClassicCards.Value).Concat(LocalDecks.WildCards.Value)
+            .Concat(LocalDecks.HallOfFameCollectionCards).Concat(LocalDecks.ExpertLegacyCollectionCards)
+            .Select(card => card.Id), StringComparer.Ordinal);
 
     private static readonly HashSet<string> GrantOnlyIds = new HashSet<string>(
         LocalWelcomeGift.HistoricalCardIds, StringComparer.Ordinal);
@@ -58,15 +60,17 @@ public static class LocalCrafting
     {
         if (string.IsNullOrEmpty(cardId)) return CraftIneligibility.UnknownCard;
         if (GrantOnlyIds.Contains(cardId)) return CraftIneligibility.GrantOnly;
-        if (LocalCardCatalog.IsCore(cardId)) return CraftIneligibility.CoreCard;
+        if (LocalCardCatalog.IsCore(cardId) && !LocalDecks.IsAdmittedWildCard(cardId)) return CraftIneligibility.CoreCard;
         if (!Definitions.TryGetValue(cardId, out var card)) return CraftIneligibility.UnknownCard;
         if (card[GameTag.PREMIUM] != 0) return CraftIneligibility.Premium;
         if (!PricedType(card)) return CraftIneligibility.HeroOrNonCard;
         if (!card.Collectible) return CraftIneligibility.NotCollectible;
-        if (card.Rarity == Rarity.FREE) return CraftIneligibility.FreeCard;
-        // The starter list is historical (#87): no fresh save owns its Classic/Basic cards, and the admitted Wild pack cards
-        // on it (CS2_181, EX1_091, EX1_402, EX1_556) are sold in Wild packs, so the ledger crafts and disenchants them too.
-        if (LocalEconomy.StarterCollection.ContainsKey(cardId) && !LocalDecks.IsAdmittedWildCard(cardId)) return CraftIneligibility.FreeCard;
+        if (card.Rarity == Rarity.FREE || LocalDecks.IsFreeLegacyCard(cardId)) return CraftIneligibility.FreeCard;
+        // The starter list is historical (#87): no fresh save owns its Classic/Basic cards. Admitted Wild pack cards
+        // (CS2_181, EX1_091, EX1_402, EX1_556) and non-free Expert/Hall of Fame collectibles (EX1_007, EX1_335, EX1_603,
+        // NEW1_012, EX1_284) are not granted to fresh saves, so the ledger crafts and disenchants them too.
+        if (LocalEconomy.StarterCollection.ContainsKey(cardId) && !LocalDecks.IsAdmittedWildCard(cardId)
+            && card.Set != CardSet.EXPERT1 && card.Set != CardSet.HOF) return CraftIneligibility.FreeCard;
         if (LocalDecks.HiddenClassicCard(cardId) || !CraftableIds.Contains(cardId)) return CraftIneligibility.NotInCraftableSets;
         return CraftIneligibility.None;
     }
@@ -277,7 +281,9 @@ public static class LocalCrafting
     internal static List<string> AssignOwnedPremiums(LocalCustomDeck deck, Func<string, int, int> owned, bool preferBest = false)
     {
         var changes = new List<string>();
-        var entries = deck.CardEntries.Concat(deck.Sideboards.SelectMany(board => board.CardEntries)).ToList();
+        var regularSideEntries = deck.Sideboards.SelectMany(board => board.CardEntries
+            .Where(card => !LocalDecks.IsVirtualSideboardCard(board.Source, card.Id)));
+        var entries = deck.CardEntries.Concat(regularSideEntries).ToList();
         var companions = new HashSet<string>(entries.SelectMany(card => LocalDecks.FabledBundle(card.Id)), StringComparer.Ordinal);
         foreach (var group in entries.Where(card => !companions.Contains(card.Id)).GroupBy(card => card.Id, StringComparer.Ordinal)) {
             var free = Enumerable.Range(0, 4).ToDictionary(premium => premium, premium => owned(group.Key, premium));
@@ -305,12 +311,24 @@ public static class LocalCrafting
                 changes.Add(card.Id + ":" + card.Premium + "->" + premium); card.Premium = premium;
             }
         }
+        // Virtual sideboard modules (Zilliax) mirror their owner's version in the deck and never consume ledger copies.
+        foreach (var board in deck.Sideboards) {
+            var owner = deck.CardEntries.FirstOrDefault(card => card.Id == board.Source);
+            if (owner == null) continue;
+            foreach (var card in board.CardEntries.Where(entry => LocalDecks.IsVirtualSideboardCard(board.Source, entry.Id))) {
+                if (card.Premium == owner.Premium) continue;
+                changes.Add(card.Id + ":" + card.Premium + "->" + owner.Premium);
+                card.Premium = owner.Premium;
+            }
+        }
         return changes;
     }
 
     internal static int MissingDeckSlots(LocalCustomDeck deck, Func<string, int, int> owned, bool normalToo = true)
     {
-        var entries = deck.CardEntries.Concat(deck.Sideboards.SelectMany(board => board.CardEntries)).ToList();
+        var regularSideEntries = deck.Sideboards.SelectMany(board => board.CardEntries
+            .Where(card => !LocalDecks.IsVirtualSideboardCard(board.Source, card.Id)));
+        var entries = deck.CardEntries.Concat(regularSideEntries).ToList();
         var bundled = new Dictionary<string, int>(StringComparer.Ordinal);
         foreach (var primary in entries.GroupBy(card => card.Id + ":" + card.Premium, StringComparer.Ordinal)) {
             var card = primary.First();
@@ -320,6 +338,7 @@ public static class LocalCrafting
                 bundled[key] = (bundled.TryGetValue(key, out int before) ? before : 0) + count;
             }
         }
+        // Virtual sideboard modules (Zilliax) are non-collectible and governed by owning the sideboard owner card in deck.CardEntries.
         return entries.GroupBy(card => card.Id + ":" + card.Premium, StringComparer.Ordinal).Sum(group => {
             var card = group.First();
             if (!normalToo && card.Premium == 0) return 0;
@@ -340,6 +359,10 @@ public static class LocalCrafting
                 var companion = allEntries.FirstOrDefault(entry => entry.Id == companionId && PremiumQuality(entry.Premium) < PremiumQuality(premium));
                 if (companion != null) companion.Premium = premium;
             }
+            foreach (var board in deck.Sideboards.Where(b => b.Source == cardId))
+                foreach (var module in board.CardEntries.Where(entry => LocalDecks.IsVirtualSideboardCard(board.Source, entry.Id)
+                    && PremiumQuality(entry.Premium) < PremiumQuality(premium)))
+                    module.Premium = premium;
         }
     }
 

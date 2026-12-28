@@ -86,6 +86,48 @@ if ($Staged) {
         if (-not (Test-Path -LiteralPath (Join-Path $Staged $needed))) { throw "Staged folder is missing $needed" }
     }
     Copy-Launcher (Join-Path $Staged 'launcher')
+    $deck=Join-Path $Staged 'deck'
+    if (Test-Path -LiteralPath (Join-Path $deck 'solostone')) {
+        Assert-Regular $deck
+        $deckOut=Join-Path $app 'deck'
+        New-Item -ItemType Directory -Path $deckOut -Force | Out-Null
+        foreach($item in Get-ChildItem -LiteralPath $deck -Recurse) {
+            Assert-Regular $item.FullName
+            $rel=$item.FullName.Substring($deck.Length).TrimStart('\','/')
+            $dst=Join-Path $deckOut $rel
+            if ($item.PSIsContainer) {
+                New-Item -ItemType Directory -Path $dst -Force | Out-Null
+            } else {
+                New-Item -ItemType Directory -Path (Split-Path -Parent $dst) -Force | Out-Null
+                Copy-Item -LiteralPath $item.FullName -Destination $dst
+            }
+        }
+        $deckManifestPath=Join-Path $deckOut 'deck-manifest.json'
+        if (-not (Test-Path -LiteralPath $deckManifestPath)) { throw 'Staged deck folder is missing deck-manifest.json' }
+        $deckManifest=Get-Content -LiteralPath $deckManifestPath -Raw | ConvertFrom-Json
+        if ($deckManifest.schema -ne 1 -or -not $deckManifest.solostoneSha256) { throw 'deck-manifest.json is invalid' }
+        $actualBinHash=(Get-FileHash -LiteralPath (Join-Path $deckOut 'solostone') -Algorithm SHA256).Hash
+        if ($actualBinHash -ine $deckManifest.solostoneSha256) { throw 'deck\solostone failed SHA-256 verification' }
+        $deckIcon=Join-Path $deckOut 'solostone.png'
+        if ((Test-Path -LiteralPath $deckIcon) -and $deckManifest.iconSha256) {
+            $actualIconHash=(Get-FileHash -LiteralPath $deckIcon -Algorithm SHA256).Hash
+            if ($actualIconHash -ine $deckManifest.iconSha256) { throw 'deck\solostone.png failed SHA-256 verification' }
+        }
+        if ($deckManifest.steamArt) {
+            foreach($prop in $deckManifest.steamArt.PSObject.Properties) {
+                $artName=$prop.Name
+                $expectedHash=[string]$prop.Value
+                if ($artName -match '[:\\]' -or $artName -match '(^|/)\.\.(/|$)' -or $artName.StartsWith('/')) {
+                    throw "deck-manifest.json has unsafe steamArt path: $artName"
+                }
+                $artPath=Join-Path (Join-Path $deckOut 'steam-art') ($artName -replace '/','\')
+                if (-not (Test-Path -LiteralPath $artPath)) { throw "Staged deck folder is missing steam-art\$artName" }
+                Assert-Regular $artPath
+                $actualArtHash=(Get-FileHash -LiteralPath $artPath -Algorithm SHA256).Hash
+                if ($actualArtHash -ine $expectedHash) { throw "deck\steam-art\$artName failed SHA-256 verification" }
+            }
+        }
+    } elseif (-not $HookBuild) { throw 'Staged folder is missing deck\solostone (the bundled Steam Deck launcher)' }
     Copy-Item -LiteralPath (Join-Path $Staged 'release.json') -Destination (Join-Path $app 'release.json')
     Copy-Item -LiteralPath (Join-Path $Staged 'NOTICE.txt') -Destination (Join-Path $app 'NOTICE.txt')
     # The licence texts and the source pointer. A live-test build (the lab's own staging) may not have them; a release must.
@@ -141,6 +183,45 @@ if ($Staged) {
     $sourceLine=if ($Repo) { "https://github.com/$Repo" } else { '(the repository address was not set when this was built)' }
     (Get-Content -LiteralPath "$PSScriptRoot\SOURCE.template.txt" -Raw).Replace('@VERSION@',$Version).Replace('@SOURCE_LINE@',$sourceLine).Replace('@REVISION@',$revision) |
         Set-Content -LiteralPath "$app\SOURCE.txt" -Encoding ascii
+    # Bundled Steam Deck launcher (single-file linux-x64 release).
+    $deckWork="$out\deck-build"
+    $deckRaw="$out\deck-raw"
+    $deckFlags=@('publish',"$PSScriptRoot\SoloStone.Linux\SoloStone.Linux.csproj",'-c','Release','-r','linux-x64','--self-contained',
+        '-p:PublishSingleFile=true','-p:IncludeNativeLibrariesForSelfExtract=true','-p:EnableCompressionInSingleFile=true',
+        '-p:NuGetAudit=false','--artifacts-path',$deckWork,'-o',$deckRaw)
+    if (-not $HookBuild) { $deckFlags+=@('-p:DebugType=none','-p:DebugSymbols=false','-p:Deterministic=true',"-p:PathMap=$product=/_/") }
+    Run-Dotnet $deckFlags
+    $deckOut=Join-Path $app 'deck'
+    New-Item -ItemType Directory -Path $deckOut -Force | Out-Null
+    Copy-Item -LiteralPath (Join-Path $deckRaw 'solostone') -Destination (Join-Path $deckOut 'solostone')
+    # Extract the largest embedded PNG from launcher.ico for the Deck applications menu entry.
+    $icoBytes=[IO.File]::ReadAllBytes("$PSScriptRoot\assets\launcher.ico")
+    $icoCount=[BitConverter]::ToUInt16($icoBytes,4)
+    $bestW=0; $bestData=$null
+    for($i=0;$i -lt $icoCount;$i++) {
+        $off=6+16*$i; $w=$icoBytes[$off]; if($w -eq 0){$w=256}
+        $sz=[BitConverter]::ToInt32($icoBytes,$off+8); $pos=[BitConverter]::ToInt32($icoBytes,$off+12)
+        if($icoBytes[$pos] -eq 0x89 -and $icoBytes[$pos+1] -eq 0x50 -and $w -gt $bestW) {
+            $bestW=$w; $bestData=New-Object byte[] $sz; [Array]::Copy($icoBytes,$pos,$bestData,0,$sz)
+        }
+    }
+    if($null -eq $bestData) { throw 'launcher.ico holds no PNG image' }
+    [IO.File]::WriteAllBytes((Join-Path $deckOut 'solostone.png'),$bestData)
+    $steamArtOut=Join-Path $deckOut 'steam-art'
+    New-Item -ItemType Directory -Path $steamArtOut -Force | Out-Null
+    $steamArtMap=@{}
+    foreach($artName in @('capsule.jpg','wide.jpg','hero.jpg','logo.png')) {
+        $artSrc=Join-Path "$PSScriptRoot\assets\steam" $artName
+        if(-not (Test-Path -LiteralPath $artSrc)) { throw "Missing Steam Deck artwork file: $artSrc" }
+        $artDst=Join-Path $steamArtOut $artName
+        Copy-Item -LiteralPath $artSrc -Destination $artDst
+        $steamArtMap[$artName]=(Get-FileHash -LiteralPath $artDst -Algorithm SHA256).Hash
+    }
+    @{schema=1; solostoneSha256=(Get-FileHash -LiteralPath (Join-Path $deckOut 'solostone') -Algorithm SHA256).Hash;
+        iconSha256=(Get-FileHash -LiteralPath (Join-Path $deckOut 'solostone.png') -Algorithm SHA256).Hash;
+        steamArt=$steamArtMap
+    } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $deckOut 'deck-manifest.json') -Encoding ascii
+    Remove-Item -LiteralPath $deckWork,$deckRaw -Recurse -Force
 }
 if (-not $HookBuild) {
     foreach($name in $licenceFiles) { if (-not (Test-Path -LiteralPath (Join-Path $app $name))) { throw "The app folder has no $name. Every download carries the licence texts and SOURCE.txt." } }

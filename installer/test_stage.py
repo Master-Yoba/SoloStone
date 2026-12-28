@@ -153,6 +153,63 @@ class OutputFolder(Folders):
         self.assertIn("os.environ.get('DOTNET') or", source)
         self.assertIn("shutil.which('dotnet')", source)
 
+    def test_deck_launcher_command_uses_release_hygiene_and_compression(self):
+        cmd = stage.deck_launcher_command('dotnet', self.dir / 'art', self.dir / 'out', hooks=False)
+        self.assertIn('linux-x64', cmd)
+        self.assertIn('--artifacts-path', cmd)
+        self.assertIn('-p:PublishSingleFile=true', cmd)
+        self.assertIn('-p:EnableCompressionInSingleFile=true', cmd)
+        self.assertIn('-p:DebugType=none', cmd)
+        self.assertIn('-p:Deterministic=true', cmd)
+        self.assertTrue(any(a.startswith('-p:PathMap=') and a.endswith('=/_/') for a in cmd), cmd)
+
+    def test_build_deck_launcher_writes_manifest_and_rejects_hook_traces(self):
+        out = self.dir / 'stage-out'
+        out.mkdir()
+        def fake_run(cmd, cwd=None):
+            raw = Path(cmd[cmd.index('-o') + 1])
+            raw.mkdir(parents=True, exist_ok=True)
+            (raw / 'solostone').write_bytes(b'clean-elf-bytes')
+            return ''
+        with mock.patch.object(stage, 'run', side_effect=fake_run):
+            manifest = stage.build_deck_launcher('dotnet', self.dir / 'work', out, hooks=False)
+        self.assertEqual(manifest['schema'], 1)
+        self.assertEqual(len(manifest['solostoneSha256']), 64)
+        self.assertEqual(len(manifest['iconSha256']), 64)
+        on_disk = json.loads((out / 'deck' / 'deck-manifest.json').read_text(encoding='ascii'))
+        self.assertEqual(on_disk, manifest)
+        self.assertTrue((out / 'deck' / 'solostone.png').read_bytes().startswith(b'\x89PNG'))
+        for art in stage.STEAM_ART_FILES:
+            self.assertTrue((out / 'deck' / 'steam-art' / art).is_file(), art)
+            self.assertEqual(len(manifest['steamArt'][art]), 64, art)
+        def fake_hook_run(cmd, cwd=None):
+            raw = Path(cmd[cmd.index('-o') + 1])
+            raw.mkdir(parents=True, exist_ok=True)
+            (raw / 'solostone').write_bytes(b'SOLOSTONE_TEST_CONTROL')
+            return ''
+        with mock.patch.object(stage, 'run', side_effect=fake_hook_run):
+            self.failing(stage.build_deck_launcher, 'dotnet', self.dir / 'work2', out, False)
+
+    def test_deck_stage_ownership_marker_and_no_deck_cleanup(self):
+        out = self.dir / 'stage-own'
+        out.mkdir()
+        def fake_run(cmd, cwd=None):
+            raw = Path(cmd[cmd.index('-o') + 1])
+            raw.mkdir(parents=True, exist_ok=True)
+            (raw / 'solostone').write_bytes(b'clean-elf-bytes')
+            return ''
+        with mock.patch.object(stage, 'run', side_effect=fake_run):
+            stage.build_deck_launcher('dotnet', self.dir / 'w1', out, hooks=False)
+        self.assertTrue((out / 'deck' / stage.DECK_STAGE_MARKER).is_file())
+        stage._remove_owned_deck_dir(out / 'deck')
+        self.assertFalse((out / 'deck').exists())
+
+        unowned = out / 'deck'
+        unowned.mkdir()
+        (unowned / 'keep.txt').write_text('user data', encoding='utf-8')
+        self.failing(stage._remove_owned_deck_dir, unowned)
+        self.assertTrue((unowned / 'keep.txt').is_file())
+
 
 class LegalFiles(Folders):
     def layout(self):

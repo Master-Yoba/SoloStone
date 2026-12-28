@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -77,6 +78,14 @@ static partial class BindingScan
             modules.Clear();
         }
         public bool HasAssembly(string name) => modules.Any(m=>string.Equals(m.assembly,name,StringComparison.OrdinalIgnoreCase));
+        internal (string assembly,MetadataReader md,TypeDefinitionHandle def)? FindType(string assembly,string type) {
+            if(type==null) return null;
+            if(!string.IsNullOrEmpty(assembly) && assembly!="*") {
+                if(!declared.TryGetValue((assembly,type),out var handle)) return null;
+                return (assembly,modules.First(m=>m.assembly==assembly).md,handle);
+            }
+            return types.TryGetValue(type,out var found)?found:((string,MetadataReader,TypeDefinitionHandle)?)null;
+        }
         // Null: present. Otherwise why not. Mirrors ClientBindings.Missing.
         public string Problem(string row) {
             var alternatives=ClientBindings.Alternatives(row).Select(option=>option.Split('\t')).ToArray();
@@ -93,6 +102,18 @@ static partial class BindingScan
                 found=(assembly,modules.First(m=>m.assembly==assembly).md,handle);
             }
             if(kind=="T") return null;
+            if(kind=="V") {
+                var def=found.md.GetTypeDefinition(found.def);
+                if(BaseName(found.md,def)!="System.Enum") return "enum not found: "+type;
+                foreach(var h in def.GetFields()) {
+                    var f=found.md.GetFieldDefinition(h);
+                    if(found.md.GetString(f.Name)!=member || (f.Attributes&FieldAttributes.Literal)==0 || f.GetDefaultValue().IsNil) continue;
+                    string actual=FormatConstant(found.md,f.GetDefaultValue());
+                    if(actual==signature) return null;
+                    return "enum value mismatch: "+type+"."+member+"="+signature+" (client has "+(actual??"unknown")+")";
+                }
+                return "enum value not found: "+type+"."+member+"="+signature;
+            }
             for(int depth=0;depth<32;depth++) {
                 var def=found.md.GetTypeDefinition(found.def);
                 if(Declares(found.md,def,kind,member,signature,exactAlternative)) return null;
@@ -106,6 +127,21 @@ static partial class BindingScan
                 }
             }
             return "member not found: "+type+"."+member+" "+signature;
+        }
+        internal static string FormatConstant(MetadataReader md,ConstantHandle handle) {
+            var c=md.GetConstant(handle);
+            var br=md.GetBlobReader(c.Value);
+            switch(c.TypeCode) {
+                case ConstantTypeCode.SByte: return br.ReadSByte().ToString(CultureInfo.InvariantCulture);
+                case ConstantTypeCode.Byte: return br.ReadByte().ToString(CultureInfo.InvariantCulture);
+                case ConstantTypeCode.Int16: return br.ReadInt16().ToString(CultureInfo.InvariantCulture);
+                case ConstantTypeCode.UInt16: return br.ReadUInt16().ToString(CultureInfo.InvariantCulture);
+                case ConstantTypeCode.Int32: return br.ReadInt32().ToString(CultureInfo.InvariantCulture);
+                case ConstantTypeCode.UInt32: return br.ReadUInt32().ToString(CultureInfo.InvariantCulture);
+                case ConstantTypeCode.Int64: return br.ReadInt64().ToString(CultureInfo.InvariantCulture);
+                case ConstantTypeCode.UInt64: return br.ReadUInt64().ToString(CultureInfo.InvariantCulture);
+                default: return null;
+            }
         }
         static string BaseName(MetadataReader md,TypeDefinition def) {
             var b=def.BaseType;

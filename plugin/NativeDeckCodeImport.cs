@@ -93,7 +93,26 @@ internal static class NativeDeckCodeImport
         var plan = new DeckCodePlan { Hero = hero, IsClassic = classic, IsWild = wild, CodeCards = (int)total, Name = Name(hero, codeName, fallbackName) };
         var heroClass = LocalDecks.HeroClass(hero);
 
-        // 1. Usable, class-legal cards in code order. Fabled companions are never listed: each primary brings its own.
+        // 1. Usable, class-legal cards in code order. Resolve the deck's first legal Tourist before checking off-class set-1905 cards.
+        // Fabled companions are never listed: each primary brings its own.
+        var touristClass = SabberStoneCore.Enums.CardClass.INVALID;
+        if (!classic)
+        {
+            foreach (var row in mainRows)
+            {
+                if (row.qty <= 0 || row.id == null || LocalDecks.IsFabledCompanion(row.id)) continue;
+                bool usable = wild ? WildUsable(row.id) && !LocalDecks.IsUnsupportedSideboardOwner(row.id)
+                    : Usable(row.id) && !LocalDecks.IsUnsupportedSideboardOwner(row.id);
+                if (!usable) continue;
+                var candidate = Cards.FromId(row.id);
+                if (LocalDecks.IsTourist(candidate) && LocalDecks.IsAllowedInDeck(candidate, heroClass))
+                {
+                    touristClass = LocalDecks.TouristClass(candidate);
+                    break;
+                }
+            }
+        }
+        bool touristAccepted = false;
         var legal = new List<string>();
         foreach (var row in mainRows)
             for (int copy = 0; copy < row.qty; copy++)
@@ -108,7 +127,18 @@ internal static class NativeDeckCodeImport
                     : wild ? WildUsable(row.id) && !LocalDecks.IsUnsupportedSideboardOwner(row.id)
                     : Usable(row.id) && !LocalDecks.IsUnsupportedSideboardOwner(row.id);
                 if (!usable) { plan.Unusable++; continue; }
-                if (!LocalDecks.IsAllowedInDeck(Cards.FromId(row.id), heroClass)) { plan.WrongClass++; continue; }
+                var card = Cards.FromId(row.id);
+                if (!classic && LocalDecks.IsTourist(card))
+                {
+                    if (!LocalDecks.IsAllowedInDeck(card, heroClass)) { plan.WrongClass++; continue; }
+                    if (touristAccepted) { plan.OverLimit++; continue; }
+                    touristAccepted = true;
+                }
+                else if (!LocalDecks.IsAllowedInDeck(card, heroClass, classic ? SabberStoneCore.Enums.CardClass.INVALID : touristClass))
+                {
+                    plan.WrongClass++;
+                    continue;
+                }
                 legal.Add(row.id);
             }
 
@@ -117,9 +147,9 @@ internal static class NativeDeckCodeImport
         var perGroup = new Dictionary<string, int>(StringComparer.Ordinal);
         foreach (string id in legal)
         {
-            string group = LocalCardCatalog.CopyGroup(id);
+            string group = LocalCardCatalog.DeckCopyGroup(id);
             perGroup.TryGetValue(group, out int copies);
-            if (copies + 1 > CopyLimit(id) || !RunesFit(kept, id, heroClass)) { plan.OverLimit++; continue; }
+            if (copies + 1 > CopyLimit(id) || !RunesFit(kept, id, heroClass, classic ? SabberStoneCore.Enums.CardClass.INVALID : touristClass)) { plan.OverLimit++; continue; }
             perGroup[group] = copies + 1;
             kept.Add(id);
         }
@@ -144,7 +174,7 @@ internal static class NativeDeckCodeImport
         catch (InvalidOperationException error) { throw new DeckCodeRefusal(DeckCodeRefusalReason.Malformed, error.Message); }
         plan.Cards = ids;
 
-        // 4. Sideboards: an owner SoloStone models, in the deck, with eligible cards that fit; anything else is dropped whole.
+        // 4. Sideboards: an owner SoloStone models, in the deck, with eligible cards that fit; anything else is dropped.
         foreach (var owner in sideRows.GroupBy(row => row.owner ?? "", StringComparer.Ordinal))
         {
             var wanted = owner.SelectMany(row => Enumerable.Repeat(row.id, row.qty)).ToList();
@@ -152,9 +182,12 @@ internal static class NativeDeckCodeImport
             if (!classic && owner.Key.Length > 0 && ids.Contains(owner.Key) && LocalDecks.HasModelledSideboard(owner.Key))
                 foreach (string id in wanted)
                     // Drop unsupported picks here so one invalid sideboard cannot prevent saving the main deck.
-                    if (id != null && LocalDecks.SideboardEligible(owner.Key, id) && (!wild || WildUsable(id))
-                        && board.Count < LocalDecks.SideboardSlotCount(owner.Key)) board.Add(id);
-            bool accepted = board.Count > 0 && FitsSideboard(ids, owner.Key, board);
+                    if (id != null && LocalDecks.SideboardEligible(owner.Key, id, heroClass, classic ? SabberStoneCore.Enums.CardClass.INVALID : touristClass)
+                        && (LocalDecks.IsVirtualSideboardCard(owner.Key, id) || !wild || WildUsable(id))
+                        && board.Count < LocalDecks.SideboardSlotCount(owner.Key)
+                        && FitsSideboard(ids, owner.Key, board.Concat(new[] { id }).ToList(), heroClass))
+                        board.Add(id);
+            bool accepted = board.Count > 0 && FitsSideboard(ids, owner.Key, board, heroClass);
             if (accepted) plan.Sideboards.Add(new LocalSideboard { Source = owner.Key, Cards = board });
             plan.SideboardCardsDropped += wanted.Count - (accepted ? board.Count : 0);
         }
@@ -164,15 +197,16 @@ internal static class NativeDeckCodeImport
     private static int CopyLimit(string id) => LocalCoreProgression.ById.TryGetValue(id, out var core) ? core.Copies
         : Cards.FromId(id).Rarity == SabberStoneCore.Enums.Rarity.LEGENDARY ? 1 : 2;
 
-    private static bool RunesFit(List<string> kept, string id, SabberStoneCore.Enums.CardClass heroClass)
+    private static bool RunesFit(List<string> kept, string id, SabberStoneCore.Enums.CardClass heroClass,
+        SabberStoneCore.Enums.CardClass touristClass = SabberStoneCore.Enums.CardClass.INVALID)
     {
-        try { LocalDecks.ValidateRunes(kept.Concat(new[] { id }).Select(Cards.FromId), heroClass); return true; }
+        try { LocalDecks.ValidateRunes(kept.Concat(new[] { id }).Select(Cards.FromId), heroClass, touristClass); return true; }
         catch (InvalidOperationException) { return false; }
     }
 
-    private static bool FitsSideboard(IEnumerable<string> main, string owner, List<string> board)
+    private static bool FitsSideboard(IEnumerable<string> main, string owner, List<string> board, SabberStoneCore.Enums.CardClass heroClass)
     {
-        try { LocalDecks.ValidateNativeSave(main, new[] { new LocalSideboard { Source = owner, Cards = board } }); return true; }
+        try { LocalDecks.ValidateNativeSave(main, new[] { new LocalSideboard { Source = owner, Cards = board } }, heroClass: heroClass); return true; }
         catch (InvalidOperationException) { return false; }
     }
 

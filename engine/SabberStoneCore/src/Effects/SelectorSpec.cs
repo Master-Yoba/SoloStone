@@ -20,23 +20,30 @@ namespace SabberStoneCore.Model.Effects
         public int? MaximumCurrentCost { get; }
         public string GroupKey { get; }
         public bool ExcludePlayTarget { get; }
+        [field: NonSerialized]
+        public bool ExcludeSource { get; }
+        [field: NonSerialized]
+        public int MinimumCandidates { get; }
         public bool UsePlayTarget => Source == SelectorSource.PlayTargetOrBoard;
         internal bool UsesCapturedCandidates => Source == SelectorSource.CapturedBoard || Source == SelectorSource.CapturedEntities;
         internal bool IsBoard => Source == SelectorSource.Board || Source == SelectorSource.CapturedBoard || Source == SelectorSource.DeathrattleBoard || Source == SelectorSource.HandOrBoard || UsePlayTarget;
         public bool ExcludeEarlierPicks { get; }
         public bool ApplyTargetingRules { get; }
+        public bool RandomizeAutomatic { get; }
         public EmptySelectorAction IfEmpty { get; }
 
         public SelectorSpec(SelectorSource source, SelectorSide side = SelectorSide.Friendly,
             bool includeHeroes = false, CardType? cardType = null, int? spellSchool = null,
             int? maximumCurrentCost = null, string groupKey = null, bool excludePlayTarget = false,
             bool excludeEarlierPicks = false, EmptySelectorAction ifEmpty = EmptySelectorAction.Continue,
-            bool applyTargetingRules = true)
+            bool applyTargetingRules = true, bool excludeSource = false, int minimumCandidates = 1, bool randomizeAutomatic = false)
         {
             Source = source; Side = side; IncludeHeroes = includeHeroes; CardType = cardType;
             SpellSchool = spellSchool; MaximumCurrentCost = maximumCurrentCost; GroupKey = groupKey;
             ExcludePlayTarget = excludePlayTarget; ExcludeEarlierPicks = excludeEarlierPicks;
             IfEmpty = ifEmpty; ApplyTargetingRules = applyTargetingRules;
+            ExcludeSource = excludeSource; MinimumCandidates = minimumCandidates;
+            RandomizeAutomatic = randomizeAutomatic;
             Validate();
         }
 
@@ -45,7 +52,7 @@ namespace SabberStoneCore.Model.Effects
             if (!Enum.IsDefined(typeof(SelectorSource), Source) || !Enum.IsDefined(typeof(SelectorSide), Side) ||
                 !Enum.IsDefined(typeof(EmptySelectorAction), IfEmpty) ||
                 CardType.HasValue && !Enum.IsDefined(typeof(CardType), CardType.Value) ||
-                SpellSchool < 0 || SpellSchool > 9 || MaximumCurrentCost < 0 ||
+                SpellSchool < 0 || SpellSchool > 9 || MaximumCurrentCost < 0 || MinimumCandidates < 1 ||
                 (Source == SelectorSource.Hand || Source == SelectorSource.CapturedEntities || Source == SelectorSource.HandOrBoard) && (Side != SelectorSide.Friendly || IncludeHeroes) ||
                 Source == SelectorSource.HandOrBoard && CardType != Enums.CardType.MINION ||
                 ExcludeEarlierPicks && string.IsNullOrWhiteSpace(GroupKey) || GroupKey != null && string.IsNullOrWhiteSpace(GroupKey))
@@ -68,11 +75,11 @@ namespace SabberStoneCore.Model.Effects
                     spec.Side == SelectorSide.Friendly && entity.Controller != controller ||
                     spec.Side == SelectorSide.Enemy && entity.Controller != controller.Opponent) return false;
                 var character = (ICharacter)entity;
-                if (character.IsDead || entity is Minion minion && minion.IsDormant) return false;
+                if (character.IsDead || character.ToBeDestroyed || entity is Minion minion && minion.IsDormant) return false;
                 if (spec.Source == SelectorSource.DeathrattleBoard && !((Minion)entity).HasDeathrattle) return false;
                 if (spec.ApplyTargetingRules && game.IdEntityDic.TryGetValue(frame.SourceId, out var source) && source is Spell spell &&
                     (character.CantBeTargetedBySpells || !spell.TargetingRequirements(character))) return false;
-                if (spec.ApplyTargetingRules && (entity.Card.Untouchable ||
+                if (spec.ApplyTargetingRules && ((entity is Minion u && u.Untouchable) || entity.Card.Untouchable ||
                     entity.Controller != controller && (character.HasStealth || character.IsImmune || character.CantBeTargetedByOpponents)))
                     return false;
             }
@@ -80,6 +87,7 @@ namespace SabberStoneCore.Model.Effects
                 (!spec.SpellSchool.HasValue || entity.Card[GameTag.SPELL_SCHOOL] == spec.SpellSchool) &&
                 (!spec.MaximumCurrentCost.HasValue || entity.Cost <= spec.MaximumCurrentCost) &&
                 (!spec.ExcludePlayTarget || id != frame.TargetId) &&
+                (!spec.ExcludeSource || id != frame.SourceId) &&
                 (!spec.ExcludeEarlierPicks || !frame.SelectedInGroup.Contains(id));
         }
     }

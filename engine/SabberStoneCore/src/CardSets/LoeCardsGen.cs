@@ -18,6 +18,7 @@ using SabberStoneCore.Auras;
 using SabberStoneCore.Enchants;
 using SabberStoneCore.Conditions;
 using SabberStoneCore.Model;
+using SabberStoneCore.Model.Entities;
 using SabberStoneCore.Enums;
 using SabberStoneCore.Tasks;
 using SabberStoneCore.Tasks.SimpleTasks;
@@ -345,7 +346,7 @@ namespace SabberStoneCore.CardSets
 			// [LOE_006] Museum Curator - COST:2 [ATK:1/HP:2]
 			// - Set: loe, Rarity: common
 			// --------------------------------------------------------
-			// Text: <b>Battlecry: Discover</b> a <b>Deathrattle</b> card.
+			// Text: <b>Battlecry: Discover</b> a <b>Deathrattle</b> card. It costs (1) less.
 			// --------------------------------------------------------
 			// GameTag:
 			// - BATTLECRY = 1
@@ -357,7 +358,9 @@ namespace SabberStoneCore.CardSets
 			// --------------------------------------------------------
 			cards.Add("LOE_006", new CardDef(new Power
 			{
-				PowerTask = new DiscoverTask(DiscoverType.DEATHRATTLE)
+				PowerTask = new DiscoverTask(DiscoverType.DEATHRATTLE,
+					new CustomTask((g, c, s, t, stack) =>
+						CostRules.AddModifier((Playable)t, EffectOperator.SUB, 1)))
 			}));
 
 			// ----------------------------------------- SPELL - PRIEST
@@ -875,7 +878,7 @@ namespace SabberStoneCore.CardSets
 			{
 				InfoCardId = "LOE_073e",
 				PowerTask = ComplexTask.Create(
-					new ConditionTask(EntityType.SOURCE, LegacyPoweredUpRules.Beast),
+					new ConditionTask(EntityType.SOURCE, new SelfCondition(LegacyPoweredUpRules.AnotherBeast)),
 					new FlagTask(true, new AddEnchantmentTask("LOE_073e", EntityType.SOURCE)))
 			}));
 

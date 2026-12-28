@@ -113,7 +113,8 @@ internal static class Core2026Proof
         var wildOnly = Cards.FromId("ICC_831");
         Check(Cards.IsFormatLegal(wildOnly, FormatType.FT_WILD) && !Cards.IsFormatLegal(wildOnly, FormatType.FT_STANDARD),
             "implemented Wild Hero respects configured Standard sets");
-        var unimplemented = Cards.All.First(card => card.Collectible && !card.Implemented && Cards.StandardSets.Contains(card.Set));
+        var unimplemented = Cards.All.FirstOrDefault(card => card.Collectible && !card.Implemented && Cards.StandardSets.Contains(card.Set))
+            ?? Cards.All.First(card => card.Collectible && !card.Implemented);
         Check(!Cards.IsFormatLegal(unimplemented, FormatType.FT_STANDARD) && !Cards.IsFormatLegal(unimplemented, FormatType.FT_WILD),
             "unimplemented collectible card is not deck legal");
         Console.WriteLine("PASS deck legality independent of random-generation pools");
@@ -252,6 +253,7 @@ internal static class Core2026Proof
         SpikeridgedSteedProof.Run();
         TheBlackKnightProof.Run();
         BigGameHunterProof.Run();
+        Layer2LegacyParityProof.Run();
         Check(Failures.Count == 0, string.Join("\n", Failures));
         var deckCards = Simulation.DeckIds("core-2026").SelectMany(deck => Simulation.Deck(deck).Cards)
             .Where(card => card.StartsWith("CORE_", StringComparison.Ordinal)).ToHashSet(StringComparer.Ordinal);

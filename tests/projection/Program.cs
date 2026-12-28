@@ -798,55 +798,50 @@ Dbf(true,"CS2_124",(int)SabberStoneCore.Enums.GameTag.CHARGE,true,1);
 Definition(true,true,true,"CS2_091",45,true,4); // Light's Justice: durability, not engine Health=0.
 Definition(true,true,true,"CS2_097",45,true,2); // Truesilver Champion durability.
 Definition(true,true,true,"EX1_366",45,true,5); // Sword of Justice durability uses native HEALTH.
-Definition(true,true,true,"CS2_088",45,true,6); // Guardian of Kings original health.
-Definition(true,true,true,"CS1_112",48,true,5); // Holy Nova original mana.
-Definition(true,true,true,"CS2_093",48,true,4); // Consecration original mana.
-Definition(true,true,true,"EX1_005",48,true,5); // Leeroy pinned engine mana.
-Definition(true,true,true,"EX1_362",47,true,2); // Argent Protector pinned engine attack.
+Definition(true,true,true,"CS2_088",45,true,7); // Guardian of Kings 37.0 health.
+Definition(true,true,true,"CS1_112",48,true,3); // Holy Nova current Wild mana.
+Definition(true,true,true,"CS2_093",48,true,3); // Consecration current Wild mana.
+Definition(true,true,true,"EX1_005",48,true,4); // Big Game Hunter current Wild mana (#728).
+Definition(true,true,true,"EX1_362",47,true,3); // Argent Protector current Wild attack.
 Definition(true,true,true,"EX1_007",45,true,4); // Acolyte of Pain's Wild buff.
 Definition(true,true,true,"EX1_398t",47,true,2); // Generated Battle Axe attack.
 Definition(true,true,true,"EX1_398t",45,true,2); // Generated Battle Axe durability.
 
 var directDifferences = new (string Id, SabberStoneCore.Enums.GameTag Tag, int Expected)[] {
-    ("CS2_088", SabberStoneCore.Enums.GameTag.TAUNT, 0),
-    ("CS2_221", SabberStoneCore.Enums.GameTag.CARDRACE, 0),
-    ("CS2_231", SabberStoneCore.Enums.GameTag.CARDRACE, 0),
+    ("CS2_221", SabberStoneCore.Enums.GameTag.CARDRACE, (int)SabberStoneCore.Enums.Race.UNDEAD),
+    ("CS2_231", SabberStoneCore.Enums.GameTag.CARDRACE, (int)SabberStoneCore.Enums.Race.UNDEAD),
     ("CS2_235", SabberStoneCore.Enums.GameTag.RARITY, 2),
     ("CS2_236", SabberStoneCore.Enums.GameTag.RARITY, 2),
-    ("DREAM_01", SabberStoneCore.Enums.GameTag.CANT_BE_TARGETED_BY_SPELLS, 1),
-    ("DREAM_01", SabberStoneCore.Enums.GameTag.CANT_BE_TARGETED_BY_HERO_POWERS, 1),
-    ("DS1_055", SabberStoneCore.Enums.GameTag.CARDRACE, 0),
-    ("EX1_001", SabberStoneCore.Enums.GameTag.CARDRACE, 0),
-    ("EX1_002", SabberStoneCore.Enums.GameTag.CARDRACE, 0),
-    ("EX1_012", SabberStoneCore.Enums.GameTag.CARDRACE, 0),
-    ("EX1_016", SabberStoneCore.Enums.GameTag.CARDRACE, 0),
-    ("EX1_025t", SabberStoneCore.Enums.GameTag.RARITY, 1),
+    ("DS1_055", SabberStoneCore.Enums.GameTag.CARDRACE, (int)SabberStoneCore.Enums.Race.NAGA),
+    ("EX1_001", SabberStoneCore.Enums.GameTag.CARDRACE, (int)SabberStoneCore.Enums.Race.DRAENEI),
+    ("EX1_002", SabberStoneCore.Enums.GameTag.CARDRACE, (int)SabberStoneCore.Enums.Race.UNDEAD),
+    ("EX1_012", SabberStoneCore.Enums.GameTag.CARDRACE, (int)SabberStoneCore.Enums.Race.UNDEAD),
+    ("EX1_016", SabberStoneCore.Enums.GameTag.CARDRACE, (int)SabberStoneCore.Enums.Race.UNDEAD),
+    ("EX1_025t", SabberStoneCore.Enums.GameTag.RARITY, 0),
     ("EX1_045", SabberStoneCore.Enums.GameTag.CANT_ATTACK, 1),
-    ("EX1_059", SabberStoneCore.Enums.GameTag.CARDRACE, 0),
-    ("EX1_084", SabberStoneCore.Enums.GameTag.AURA, 1),
-    ("EX1_089", SabberStoneCore.Enums.GameTag.CHARGE, 0),
+    ("EX1_059", SabberStoneCore.Enums.GameTag.CARDRACE, (int)SabberStoneCore.Enums.Race.UNDEAD),
     ("EX1_093", SabberStoneCore.Enums.GameTag.CARDRACE, (int)SabberStoneCore.Enums.Race.DRAENEI),
-    ("EX1_097", SabberStoneCore.Enums.GameTag.CARDRACE, 0),
-    ("EX1_110", SabberStoneCore.Enums.GameTag.TAUNT, 0),
-    ("EX1_130a", SabberStoneCore.Enums.GameTag.CARDRACE, 0),
+    ("EX1_097", SabberStoneCore.Enums.GameTag.CARDRACE, (int)SabberStoneCore.Enums.Race.UNDEAD),
+    ("EX1_110", SabberStoneCore.Enums.GameTag.TAUNT, 1),
+    ("EX1_130a", SabberStoneCore.Enums.GameTag.CARDRACE, (int)SabberStoneCore.Enums.Race.DRAENEI),
     ("EX1_298", SabberStoneCore.Enums.GameTag.CANT_ATTACK, 1),
-    ("EX1_350", SabberStoneCore.Enums.GameTag.CARDRACE, 0),
-    ("EX1_382", SabberStoneCore.Enums.GameTag.CARDRACE, 0),
-    ("EX1_405", SabberStoneCore.Enums.GameTag.CARDRACE, 0),
+    ("EX1_350", SabberStoneCore.Enums.GameTag.CARDRACE, (int)SabberStoneCore.Enums.Race.DRAENEI),
+    ("EX1_382", SabberStoneCore.Enums.GameTag.CARDRACE, (int)SabberStoneCore.Enums.Race.DRAENEI),
+    ("EX1_405", SabberStoneCore.Enums.GameTag.CARDRACE, (int)SabberStoneCore.Enums.Race.DRAENEI),
     ("EX1_563", SabberStoneCore.Enums.GameTag.SPELLPOWER, 5),
-    ("EX1_591", SabberStoneCore.Enums.GameTag.CARDRACE, 0),
-    ("EX1_595", SabberStoneCore.Enums.GameTag.CARDRACE, 0),
-    ("NEW1_020", SabberStoneCore.Enums.GameTag.CARDRACE, 0),
-    ("NEW1_023", SabberStoneCore.Enums.GameTag.CANT_BE_TARGETED_BY_SPELLS, 1),
-    ("NEW1_023", SabberStoneCore.Enums.GameTag.CANT_BE_TARGETED_BY_HERO_POWERS, 1),
-    ("tt_004", SabberStoneCore.Enums.GameTag.CARDRACE, 0)
+    ("EX1_591", SabberStoneCore.Enums.GameTag.CARDRACE, (int)SabberStoneCore.Enums.Race.DRAENEI),
+    ("EX1_595", SabberStoneCore.Enums.GameTag.CARDRACE, (int)SabberStoneCore.Enums.Race.UNDEAD),
+    ("NEW1_020", SabberStoneCore.Enums.GameTag.CARDRACE, (int)SabberStoneCore.Enums.Race.UNDEAD),
+    ("NEW1_023", SabberStoneCore.Enums.GameTag.CANT_BE_TARGETED_BY_SPELLS, 0),
+    ("NEW1_023", SabberStoneCore.Enums.GameTag.CANT_BE_TARGETED_BY_HERO_POWERS, 0),
+    ("tt_004", SabberStoneCore.Enums.GameTag.CARDRACE, (int)SabberStoneCore.Enums.Race.UNDEAD)
 };
 foreach (var difference in directDifferences)
 {
     Definition(true,true,true,difference.Id,(int)difference.Tag,true,difference.Expected);
     Dbf(true,difference.Id,(int)difference.Tag,true,difference.Expected);
 }
-Check(directDifferences.Length == 32, "all observed direct differences are covered");
+Check(directDifferences.Length == 27, "all observed direct differences are covered");
 
 var flattenedReferences = new (string Id, SabberStoneCore.Enums.GameTag Tag)[] {
     ("CS2_027", SabberStoneCore.Enums.GameTag.TAUNT),
@@ -944,6 +939,46 @@ foreach (string quarantinedId in new[] { "EX1_577", "EX1_614", "EX1_614t", "EX1_
     Check(!(bool)Call("TryResolveVisibleEngineEntity",quarantinedResolve) && engineLookups == 0,
         "quarantined native identity skips before engine lookup: " + quarantinedId);
 }
+// EX1_323 projects legacy 9-mana 3/15 minion identity in collection/crafting/pack UI while CORE_EX1_323 stays the Core Hero.
+Check(NativeUIProjection.LegacyPresentationId("EX1_323") == "VAN_EX1_323"
+    && NativeUIProjection.LegacyPresentationId("CORE_EX1_323") == "CORE_EX1_323", "EX1_323 legacy presentation mapping");
+Check(NativeUIProjection.PackPresentationId(FairPackRules.Wild, "EX1_323") == "VAN_EX1_323"
+    && NativeUIProjection.ReceiptCardIdFromPresentation(FairPackRules.Wild, "VAN_EX1_323") == "EX1_323"
+    && NativeUIProjection.PackPresentationId(FairPackRules.Classic, "VAN_EX1_323") == "VAN_EX1_323"
+    && NativeUIProjection.ReceiptCardIdFromPresentation(FairPackRules.Classic, "VAN_EX1_323") == "VAN_EX1_323",
+    "EX1_323 pack reveal round-trip isolates Wild from Classic");
+// Wild and Classic mass-open batches (2 packs = 10 cards) validate normalized presentation IDs against committed receipts.
+var wildCommitted = new[] { "EX1_323", "EX1_131", "EX1_134", "EX1_145", "EX1_180", "EX1_323:1", "EX1_181", "EX1_182", "EX1_185", "EX1_188" };
+var wildPresented = wildCommitted.Select(k => LocalPackCard.FromKey(k))
+    .Select(c => (NativeUIProjection.PackPresentationId(FairPackRules.Wild, c.Id), c.Premium)).ToArray();
+Check(wildPresented[0].Item1 == "VAN_EX1_323" && wildPresented[5].Item1 == "VAN_EX1_323"
+    && NativeUIProjection.NormalizedBatchReceipt(FairPackRules.Wild, wildPresented, 2).SequenceEqual(wildCommitted),
+    "Wild mass-open FeedMassBooster normalizes VAN_EX1_323 back to EX1_323");
+var wildPage = wildPresented.Take(5).Select(p => LocalPackCard.ReceiptKey(NativeUIProjection.ReceiptCardIdFromPresentation(FairPackRules.Wild, p.Item1), p.Premium)).ToArray();
+Check(NativeUIProjection.ReceiptMatchesActors(wildCommitted.Take(5).ToArray(), wildPage),
+    "Wild pack actor diagnostic matches normalized EX1_323 receipt");
+var classicCommitted = new[] { "VAN_EX1_323", "CS2_182", "CS2_182", "CS2_182", "CS2_182", "VAN_EX1_323:1", "CS2_182", "CS2_182", "CS2_182", "CS2_182" };
+var classicPresented = classicCommitted.Select(k => LocalPackCard.FromKey(k))
+    .Select(c => (NativeUIProjection.PackPresentationId(FairPackRules.Classic, c.Id), c.Premium)).ToArray();
+var classicNormalized = classicPresented.Select(p => LocalPackCard.ReceiptKey(
+    NativeUIProjection.ReceiptCardIdFromPresentation(FairPackRules.Classic, p.Item1), p.Premium)).ToArray();
+Check(classicPresented[0].Item1 == "VAN_EX1_323" && classicNormalized.SequenceEqual(classicCommitted)
+    && (!LocalProfile.KnownLedgerCard("VAN_EX1_323")
+        || NativeUIProjection.NormalizedBatchReceipt(FairPackRules.Classic, classicPresented, 2).SequenceEqual(classicCommitted)),
+    "Classic mass-open FeedMassBooster preserves VAN_EX1_323 without rewriting to EX1_323");
+Definition(true, true, true, "EX1_323", (int)SabberStoneCore.Enums.GameTag.CARDTYPE, true, (int)SabberStoneCore.Enums.CardType.MINION);
+Definition(true, true, true, "EX1_323", (int)SabberStoneCore.Enums.GameTag.COST, true, 9);
+Definition(true, true, true, "EX1_323", (int)SabberStoneCore.Enums.GameTag.ATK, true, 3);
+Definition(true, true, true, "EX1_323", (int)SabberStoneCore.Enums.GameTag.HEALTH, true, 15);
+Definition(true, true, true, "EX1_323", (int)SabberStoneCore.Enums.GameTag.ARMOR, true, 0);
+Dbf(true, "EX1_323", (int)SabberStoneCore.Enums.GameTag.CARDTYPE, true, (int)SabberStoneCore.Enums.CardType.MINION);
+Dbf(true, "EX1_323", (int)SabberStoneCore.Enums.GameTag.ARMOR, true, 0);
+Check(NativeUIProjection.TryGetLegacyDisplayText(true, "EX1_323", s => s, out string jaraxxusText)
+    && jaraxxusText == SabberStoneCore.Model.Cards.FromId("EX1_323").Text, "EX1_323 keeps legacy minion text");
+Definition(true, true, true, "CORE_EX1_323", (int)SabberStoneCore.Enums.GameTag.CARDTYPE, true, (int)SabberStoneCore.Enums.CardType.HERO);
+Definition(true, true, true, "CORE_EX1_323", (int)SabberStoneCore.Enums.GameTag.COST, true, 8);
+Check(!NativeUIProjection.TryGetLegacyDisplayText(true, "CORE_EX1_323", s => s, out _),
+    "CORE_EX1_323 keeps Core Hero presentation");
 object[] publicResolve = { "CS2_088", 83, lookup, transportIdentity, null };
 Check(!(bool)Call("TryResolveVisibleEngineEntity",publicResolve) && engineLookups == 1,
     "known public identity performs shared-ID engine lookup");

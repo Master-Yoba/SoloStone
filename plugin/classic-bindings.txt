@@ -97,3 +97,7 @@ mode	T	Assembly-CSharp	SetFilterItem
 mode	T	Assembly-CSharp	SetFilterItem+ItemSelectedCallback		
 mode	T	Assembly-CSharp	SetFilterTray		
 decoration	T	Assembly-CSharp	SwitchFormatButton		
+recipes	V	Assembly-CSharp	Assets.DeckTemplate+FormatType	FT_CLASSIC	3
+mode	V	Assembly-CSharp	TAG_CARD_SET	VANILLA	1646
+mode	V	Assembly-CSharp	VisualsFormatType	VFT_CLASSIC	3
+mode	V	blizzard.bgsclient	PegasusShared.FormatType	FT_CLASSIC	3

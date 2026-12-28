@@ -250,10 +250,13 @@ public sealed class RecipeLibrary
             || boards.Any(board => board.Cards.Select(row => row.Id).Distinct(StringComparer.Ordinal).Count() != board.Cards.Count))
             error("Duplicate card/sideboard records.");
         bool known = true;
-        foreach (var row in rows.Concat(boards.SelectMany(board => board.Cards)))
+        foreach (var item in rows.Select(row => (Owner: (string)null, Row: row))
+            .Concat(boards.SelectMany(board => board.Cards.Select(row => (Owner: board.Owner, Row: row)))))
         {
+            var row = item.Row;
             var card = FindCard(row.Id);
-            bool inPool = classic ? LocalDecks.StoredClassicCard(row.Id) : wild ? (poolIds.Contains(row.Id) || LocalDecks.IsAdmittedWildCard(row.Id)) : poolIds.Contains(row.Id);
+            bool virtualModule = item.Owner != null && LocalDecks.IsVirtualSideboardCard(item.Owner, row.Id);
+            bool inPool = virtualModule || (classic ? LocalDecks.StoredClassicCard(row.Id) : wild ? (poolIds.Contains(row.Id) || LocalDecks.IsWildCollectionCard(row.Id)) : poolIds.Contains(row.Id));
             bool implemented = classic && LocalDecks.ClassicCards.Value.Length == 0 ? true : card != null && card.Implemented;
             if (card == null || !implemented || !inPool)
             { error((classic ? "Unregistered card or outside Classic pool: " : wild ? "Unregistered card or outside offline Wild pool: " : "Unregistered card or outside offline Standard pool: ") + row.Id); known = false; }
@@ -281,9 +284,15 @@ public sealed class RecipeLibrary
         {
             var heroClass = LocalDecks.HeroClass(recipe.Hero);
             var cards = registered.Select(FindCard).ToArray();
-            if (cards.Any(card => !LocalDecks.IsAllowedInDeck(card, heroClass))) error("Card does not belong to selected class.");
+            var touristClass = SabberStoneCore.Enums.CardClass.INVALID;
             if (!classic)
-                try { LocalDecks.ValidateRunes(cards, heroClass); } catch (InvalidOperationException ex) { error(ex.Message); }
+            {
+                try { touristClass = LocalDecks.TouristClass(cards, heroClass); }
+                catch (InvalidOperationException ex) { error(ex.Message); }
+            }
+            if (cards.Any(card => !LocalDecks.IsAllowedInDeck(card, heroClass, touristClass))) error("Card does not belong to selected class.");
+            if (!classic)
+                try { LocalDecks.ValidateRunes(cards, heroClass, touristClass); } catch (InvalidOperationException ex) { error(ex.Message); }
         }
         if (!known) return errors.AsReadOnly();
         var ids = Expand(rows).ToArray();
@@ -315,10 +324,12 @@ public sealed class RecipeLibrary
         if (ownedCount == null) throw new ArgumentNullException(nameof(ownedCount));
         var errors = Validate(recipe);
         if (errors.Count != 0) throw new InvalidOperationException(string.Join("\n", errors));
-        var needed = recipe.Cards.Concat(recipe.Sideboards.SelectMany(board => board.Cards))
+        // Collectible sideboard selections need owned copies on top of the main deck's, as LocalProfile.IsDeckComplete checks.
+        // Virtual sideboard modules (Zilliax) are non-collectible and excluded from missing-copy accounting (owner TOY_330 governs).
+        var needed = recipe.Cards
+            .Concat(recipe.Sideboards.SelectMany(board => board.Cards
+                .Where(row => !LocalDecks.IsVirtualSideboardCard(board.Owner, row.Id))))
             .GroupBy(row => row.Id, StringComparer.Ordinal).ToDictionary(group => group.Key, group => group.Sum(row => row.Count));
-        // Every sideboard selection (Beatrix and Underbelly contraband) needs owned copies on top of the main deck's, as
-        // LocalProfile.IsDeckComplete checks. Fabled companions are never sold or granted: owning the primary owns them.
         var exempt = new HashSet<string>(needed.Keys.Where(LocalDecks.IsFabledCompanion), StringComparer.Ordinal);
         var copies = needed.Select(row => new RecipeCardCopies {
             Id = row.Key, Rarity = FindCard(row.Key).Rarity, Needed = row.Value,

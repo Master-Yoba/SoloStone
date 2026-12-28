@@ -20,10 +20,12 @@ namespace SabberStoneCore.Actions
         internal const GameTag PlayedFromEdgeTag = (GameTag)31008;
         private const int Parked = 1 << 30;
 
-        public static bool PlayedFromEdge(IPlayable source)
+        public static bool PlayedFromEdge(IPlayable source) => PrimaryMatches(source, PlayedFromEdgeTag);
+
+        internal static bool PrimaryMatches(IPlayable source, GameTag tag)
         {
             if (source == null) return false;
-            int value = source[PlayedFromEdgeTag];
+            int value = source[tag];
             if (value == source.Id) return true;
             if (value != (source.Id | Parked)) return false;
             // Parked implies the primary's root effect is the only effect alive (RunEffect refuses a second root).
@@ -32,24 +34,46 @@ namespace SabberStoneCore.Actions
             return effect != null && !resolution.HasSuspendedEffect && effect.SourceId == source.Id;
         }
 
-        public static bool AtEdge(IPlayable source) => source.Card[GameTag.OUTCAST] == 1
+        /// <summary>True if <paramref name="source"/> (Outcast or not) was played from the left- or right-most hand slot.</summary>
+        public static bool PlayedFromAnyEdge(IPlayable source) =>
+            source != null && source.Controller.AnyEdgePlayEntityId == source.Id;
+
+        /// <summary>True if <paramref name="controller"/> played a card with Outcast from hand on the current turn.</summary>
+        public static bool PlayedOutcastThisTurn(Controller controller) =>
+            controller != null && controller.Game.Turn > 0 && controller.LastOutcastPlayTurn == controller.Game.Turn;
+
+        public static bool IsAtHandEdge(IPlayable source) => source != null
             && source.Zone == source.Controller.HandZone
             && (source.ZonePosition == 0 || source.ZonePosition == source.Controller.HandZone.Count - 1);
 
+        public static bool AtEdge(IPlayable source) => source.Card[GameTag.OUTCAST] == 1 && IsAtHandEdge(source);
+
         internal static void Capture(IPlayable source)
         {
-            if (source.Card[GameTag.OUTCAST] != 1) return;
-            Set(source, AtEdge(source) ? source.Id : 0);
+            source.Controller.AnyEdgePlayEntityId = IsAtHandEdge(source) ? source.Id : 0;
+            if (source.Card[GameTag.OUTCAST] == 1)
+            {
+                source.Controller.LastOutcastPlayTurn = source.Game.Turn;
+                Set(source, PlayedFromEdgeTag, AtEdge(source) ? source.Id : 0);
+            }
+            if (source.Card[QuickdrawRules.Keyword] == 1)
+                Set(source, QuickdrawRules.PrimaryTag, QuickdrawRules.Active(source) ? source.Id : 0);
         }
 
         /// <summary>The primary power returned: park eligibility for its own suspended continuation, else clear.</summary>
         internal static void EndPrimary(IPlayable source)
         {
-            if (source[PlayedFromEdgeTag] != source.Id) return;
+            EndPrimary(source, PlayedFromEdgeTag);
+            EndPrimary(source, QuickdrawRules.PrimaryTag);
+        }
+
+        private static void EndPrimary(IPlayable source, GameTag tag)
+        {
+            if (source[tag] != source.Id) return;
             var suspended = source.Game.Resolution.SuspendedEffect;
             // Nested frames inherit the root's source, so the top frame identifies the root activation.
-            if (suspended != null && suspended.SourceId == source.Id) source[PlayedFromEdgeTag] = source.Id | Parked;
-            else Clear(source);
+            if (suspended != null && suspended.SourceId == source.Id) source[tag] = source.Id | Parked;
+            else Clear(source, tag);
         }
 
         /// <summary>
@@ -58,8 +82,12 @@ namespace SabberStoneCore.Actions
         /// </summary>
         internal static void AfterResume(Game game, int sourceId)
         {
-            if (!game.IdEntityDic.TryGetValue(sourceId, out var source) || source[PlayedFromEdgeTag] != (sourceId | Parked)) return;
-            source[PlayedFromEdgeTag] = sourceId;
+            if (!game.IdEntityDic.TryGetValue(sourceId, out var source)) return;
+            bool edge = source[PlayedFromEdgeTag] == (sourceId | Parked);
+            bool quickdraw = source[QuickdrawRules.PrimaryTag] == (sourceId | Parked);
+            if (!edge && !quickdraw) return;
+            if (edge) source[PlayedFromEdgeTag] = sourceId;
+            if (quickdraw) source[QuickdrawRules.PrimaryTag] = sourceId;
             game.ProcessTasks();
             EndPrimary(source);
         }
@@ -67,24 +95,37 @@ namespace SabberStoneCore.Actions
         /// <summary>The suspended effect was cancelled (concede): release a parked play without running anything.</summary>
         internal static void EndContinuation(Game game, int sourceId)
         {
-            if (game.IdEntityDic.TryGetValue(sourceId, out var source) && source[PlayedFromEdgeTag] == (sourceId | Parked))
-                Clear(source);
+            if (!game.IdEntityDic.TryGetValue(sourceId, out var source)) return;
+            if (source[PlayedFromEdgeTag] == (sourceId | Parked)) Clear(source, PlayedFromEdgeTag);
+            if (source[QuickdrawRules.PrimaryTag] == (sourceId | Parked)) Clear(source, QuickdrawRules.PrimaryTag);
+        }
+
+        internal static void EndPlay(IPlayable source)
+        {
+            if (source != null && source.Controller.AnyEdgePlayEntityId == source.Id)
+                source.Controller.AnyEdgePlayEntityId = 0;
         }
 
         internal static void Clear(IPlayable source)
         {
-            int id = source.Id, value = source[PlayedFromEdgeTag] & ~Parked;
+            Clear(source, PlayedFromEdgeTag);
+            Clear(source, QuickdrawRules.PrimaryTag);
+        }
+
+        private static void Clear(IPlayable source, GameTag tag)
+        {
+            int id = source.Id, value = source[tag] & ~Parked;
             if (value != id) return;
             // SummonCopyTask copies raw tags. Bind the marker to its original play, then clear those copies too.
             foreach (var pair in source.Game.IdEntityDic)
-                if ((pair.Value[PlayedFromEdgeTag] & ~Parked) == id) pair.Value.NativeTags.Remove(PlayedFromEdgeTag);
+                if ((pair.Value[tag] & ~Parked) == id) pair.Value.NativeTags.Remove(tag);
         }
 
-        private static void Set(IPlayable source, int value)
+        private static void Set(IPlayable source, GameTag tag, int value)
         {
-            if (source[PlayedFromEdgeTag] == value) return;
-            if (value == 0) source.NativeTags.Remove(PlayedFromEdgeTag);
-            else source[PlayedFromEdgeTag] = value;
+            if (source[tag] == value) return;
+            if (value == 0) source.NativeTags.Remove(tag);
+            else source[tag] = value;
         }
     }
 }

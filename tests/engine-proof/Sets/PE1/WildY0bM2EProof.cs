@@ -1139,7 +1139,8 @@ internal static class WildY0bM2EProof
             var stolen = (Minion)Play(f, f.Player2, id);
             End(f);
             MindControl(f, f.Player1, stolen); EmptyHand(f.Player1); EmptyHand(f.Player2);
-            PlayEntity(f, f.Player1, Add(f.Player1, "CS1_130"), f.Player2.Hero);
+            var foe = Summon(f.Player2, "CS2_182");
+            PlayEntity(f, f.Player1, Add(f.Player1, "CS1_130"), foe);
             Check(f.Player1.HandZone.Count == 1 && f.Player2.HandZone.Count == 0, "a 1-Cost spell of the new owner feeds the new owner");
         }
     }
@@ -1253,8 +1254,9 @@ internal static class WildY0bM2EProof
         Check(classes.Count >= 4, "weapons of several classes: " + classes.Count);
         // clone / snapshot, and the weapon works
         Resume(g, next => { var c2 = Get(next, p); Play(next, c2, id); Check(c2.Hero.Weapon != null && Get(next, opp).Hero.Weapon != null, "clone / snapshot: the battlecry still works"); });
-        // opponent's Blingtron equips both as well
+        // opponent's Blingtron equips both as well (resolve any start-of-turn weapon choice such as Sphere of Sapience)
         End(g);
+        while (opp.Choice != null) DiscoverRealProof.Answer(g, opp.Choice.Choices[0]);
         oldMine = p.Hero.Weapon;
         var theirs = (Minion)Play(g, opp, id);
         Check(p.Hero.Weapon != oldMine && opp.Hero.Weapon != null, "the opponent's Blingtron gives both players a weapon");

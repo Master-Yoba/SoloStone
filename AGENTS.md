@@ -20,6 +20,7 @@ For people and coding agents alike. Be direct and brief.
   there, not card by card. Copies drift: before #216, skipping Untouchable minions was written into some cards and
   missing from others.
 - **Single-player saves:** Profile and save validation is only for catching corruption, schema bugs, and impossible client crashes — do not add anti-cheat or anti-tampering checks against players editing their own local saves.
+- **UI strings (`data/ui-strings/`):** SoloStone ships translations for all 14 game languages (`GameLanguage.Locales`). Whenever you add, remove, or meaningfully change a player-facing UI string or key in `enUS.json` (or any other locale file), update all 14 locale files in the same PR — preserving exact placeholders, numeric-only `save.delete.date` for non-`enUS` locales, count-neutral Slavic phrasing for `ruRU`/`plPL`, and popup/credits line budgets — and verify with `python3 tests/run.py --suite deck-ui`.
 
 ## Branches, commits and pull requests
 

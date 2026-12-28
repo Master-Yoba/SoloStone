@@ -14,6 +14,8 @@ internal static partial class NativeUIProbe
     {
         // No contraband ownership prefix: retail CanCardBeAddedAsOwned owns sideboard cards only through the collection.
         InitializeSideboardSubset(harmony);
+        NativeTouristDeckRules.Initialize(harmony, () => active, id => Profile?.HasDraft(id) == true,
+            message => log?.LogInfo(message), message => log?.LogWarning(message));
         InitializeWildFormat(harmony);
         harmony.Patch(AccessTools.Method(typeof(CollectionManagerDisplay), "UpdateSetFilters",
                 new[] { typeof(FormatType), typeof(bool), typeof(bool), typeof(bool) }),
@@ -30,21 +32,30 @@ internal static partial class NativeUIProbe
     // Use the same counterpart groups for the native editor and its invalid-deck UI.
     private static bool LocalDeckCopyCount(string __0, CollectionDeck __1, ref int __result)
     {
-        if (!active || __1 == null || __1.HasSideboardCards || !NativeUIProjection.IsPersonalId(__1.ID)
-            || Profile.GetDraft(__1.ID) == null
+        if (!active || __1 == null || __1 is SideboardDeck || __1.HasSideboardCards || !NativeUIProjection.IsPersonalId(__1.ID)
+            || Profile?.HasDraft(__1.ID) != true
             || !(LocalDecks.CustomCards.Any(card => card.Id == __0) || LocalDecks.IsLegalWildCard(__0))) return true;
         __result = NativeUIProjection.DeckCopyCount(__1.GetCardsWithCardID(), __0);
         return false;
     }
 
-    private static bool EnforcePersonalCopyLimit(CollectionDeck __instance, EntityDef __0, ref bool __result)
+    private static bool EnforcePersonalCopyLimit(CollectionDeck __instance, EntityDef __0, DeckRule.RuleType[] ignoreRules, ref bool __result)
     {
         if (!active || __instance is SideboardDeck || !NativeUIProjection.IsPersonalId(__instance.ID)
-            || Profile.GetDraft(__instance.ID) == null) return true;
+            || Profile?.HasDraft(__instance.ID) != true) return true;
         string id = __0?.GetCardId();
-        if (id == null || !NativeUIProjection.DeckCopyLimitReached(__instance.GetCardsWithCardID(), id)) return true;
-        __result = false;
-        return false;
+        if (id == null) return true;
+        if ((!NativeTouristDeckRules.IsIgnored(ignoreRules, DeckRule.RuleType.COUNT_COPIES_OF_EACH_CARD)
+                && NativeUIProjection.DeckCopyLimitReached(__instance.GetCardsWithCardID(), id))
+            || (!NativeTouristDeckRules.IsIgnored(ignoreRules, DeckRule.RuleType.IS_CLASS_CARD_OR_NEUTRAL)
+                && !NativeTouristDeckRules.CardAllowedByClassRule(__0, __instance, allowOffClassTouristForFilter: false))
+            || (!NativeTouristDeckRules.IsIgnored(ignoreRules, DeckRule.RuleType.TOURIST_LIMIT)
+                && NativeTouristDeckRules.ExceedsTouristLimit(__0, __instance)))
+        {
+            __result = false;
+            return false;
+        }
+        return true;
     }
 
     internal static void RefreshCoreProgression(string bonusCardId = null)
@@ -214,6 +225,7 @@ internal static partial class NativeUIProbe
 
     private static bool SaveLocalDraft(CollectionDeck __instance, CollectionDeck.ChangeSource __0)
     {
+        if (NativeDuelsDeck.IsTempDeck(__instance)) return false;
         if (active && __instance is SideboardDeck sideboard) __instance = sideboard.MainDeck;
         bool supportedSource = __0 == CollectionDeck.ChangeSource.MarkDeckAsSeen
             || __0 == CollectionDeck.ChangeSource.PocoSetDeckName
@@ -648,7 +660,7 @@ internal static partial class NativeUIProbe
         LocalCustomDeck saved = Profile.GetDraft(id);
         LocalDeck deck = saved == null ? decks[id] : LocalProfile.LedgerDeck(saved.Name, saved.Hero, saved.Cards, saved.Sideboards, false, saved.Format);
         return ExpectedHeader(id, deck, saved == null ? "Loaner: " + deck.Name : saved.Name, ExpectedRanks()[id],
-            saved == null ? null : Profile.DeckCosmetics(id));
+            saved == null ? null : Profile.DeckCosmetics(id), saved?.CardEntries);
     }
 
     private static bool ExactProjectedHeader(long id)
@@ -687,7 +699,9 @@ internal static partial class NativeUIProbe
             && deck.CosmeticCoinID == expected.CosmeticCoin && deck.RandomCoinUseFavorite == expected.RandomCoinUseFavorite
             && deck.RandomHeroUseFavorite == expected.RandomHeroUseFavorite && deck.SeasonId == expected.SeasonId
             && deck.BrawlLibraryItemId == expected.BrawlLibraryItemId && deck.NeedsName == expected.NeedsName
-            && deck.SortOrder == expected.SortOrder && deck.UIHeroOverridePremium == expected.UIHeroOverridePremium
+            && deck.SortOrder == expected.SortOrder
+            && string.Equals(deck.UIHeroOverrideCardID ?? "", expected.UIHeroOverride ?? "", StringComparison.Ordinal)
+            && deck.UIHeroOverridePremium == expected.UIHeroOverridePremium
             && deck.PetID == expected.Pet && deck.PetVariantID == expected.PetVariant
             && deck.RandomPetUseFavorite == expected.RandomPetUseFavorite && deck.Locked == expected.Locked
             && deck.GetRuneOrder().SequenceEqual(new[] { expected.Rune1, expected.Rune2, expected.Rune3 });

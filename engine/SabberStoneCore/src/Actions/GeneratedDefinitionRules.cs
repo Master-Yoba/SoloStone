@@ -26,10 +26,68 @@ namespace SabberStoneCore.Actions
             GameTag.CANT_BE_TARGETED_BY_SPELLS, GameTag.CANT_BE_TARGETED_BY_HERO_POWERS,
             GameTag.BATTLECRY, GameTag.DEATHRATTLE, GameTag.COMBO, GameTag.FREEZE,
             GameTag.CANT_ATTACK, GameTag.OVERLOAD, GameTag.ECHO, GameTag.REWIND, GameTag.TRADEABLE, GameTag.OUTCAST,
-            GameTag.PREPARE, GameTag.DECK_ACTION_COST,
+            GameTag.PREPARE, GameTag.DECK_ACTION_COST, GameTag.AURA,
             (GameTag)1824, (GameTag)4548, (GameTag)32, (GameTag)3744, (GameTag)4028,
-            BonusEffects.Elusive, CombatRules.Cleave, SpellDamageRules.DoubleSpellDamageToMinions, DeathContextRules.CaptureDeath, DeathContextRules.PositionAnchor
+            BonusEffects.Elusive, CombatRules.Cleave, SpellDamageRules.DoubleSpellDamageToMinions, SpellDamageRules.DoubleEnemyMinionDamage, DeathContextRules.CaptureDeath, DeathContextRules.PositionAnchor
         };
+
+        public static bool IsZilliaxComposed(Card card) =>
+            card != null && DeckbuildingRules.IsZilliaxCard(card.Id)
+            && card[GameTag.MODULAR_ENTITY_PART_1] != 0 && card[GameTag.MODULAR_ENTITY_PART_2] != 0;
+
+        public static Card Zilliax(Card first, Card second, Card cosmetic = null)
+        {
+            if (first == null || second == null || first.Id == second.Id
+                || !DeckbuildingRules.IsZilliaxFunctionalModule(first.Id)
+                || !DeckbuildingRules.IsZilliaxFunctionalModule(second.Id))
+                throw new ArgumentException("Zilliax requires two distinct functional modules.");
+            if (cosmetic != null && !DeckbuildingRules.IsZilliaxCard(cosmetic.Id))
+                throw new ArgumentException("Invalid Zilliax cosmetic module: " + cosmetic.Id);
+            first = Cards.FromId(first.Id);
+            second = Cards.FromId(second.Id);
+            var template = Cards.FromId(cosmetic != null ? cosmetic.Id : DeckbuildingRules.Zilliax);
+            var tags = new Dictionary<GameTag, int>(template.Tags);
+            (tags[GameTag.COST], tags[GameTag.ATK], tags[GameTag.HEALTH]) = CombinedStats(first, second);
+            foreach (var tag in Keywords)
+                if (Math.Max(first[tag], second[tag]) is int value && value != 0) tags[tag] = value;
+                else tags.Remove(tag);
+            tags.Remove(GameTag.HIDE_STATS);
+            tags.Remove((GameTag)1724);
+            tags[GameTag.HIDE_COST] = 0;
+            tags[(GameTag)3471] = 0; // HIDE_HEALTH_NUMBER
+            tags[(GameTag)3472] = 0; // HIDE_ATTACK_NUMBER
+            tags[DeckbuildingRules.ZilliaxCosmeticModuleTag] = 0;
+            tags[GameTag.MODULAR_ENTITY_PART_1] = first.AssetId;
+            tags[GameTag.MODULAR_ENTITY_PART_2] = second.AssetId;
+            var result = Build(template, tags, first.Text + "\n" + second.Text, new Dictionary<PlayReq, int>());
+            var firstPower = first.Power ?? new Power();
+            var secondPower = second.Power ?? new Power();
+            var triggers = new[] { firstPower.Trigger, secondPower.Trigger }.Where(t => t != null).ToArray();
+            var auras = new[] { firstPower.Aura, secondPower.Aura }.Where(a => a != null).ToArray();
+            result.Power = new Power
+            {
+                PowerTask = Chain(firstPower.PowerTask, secondPower.PowerTask),
+                DeathrattleTask = Chain(firstPower.DeathrattleTask, secondPower.DeathrattleTask),
+                Trigger = triggers.Length == 0 ? null : triggers.Length == 1 ? triggers[0] : new MultiTrigger(triggers),
+                Aura = auras.Length == 0 ? null : auras.Length == 1 ? auras[0] : new MultiAura(auras)
+            };
+            return result;
+        }
+
+        public static Card RandomZilliax(Game game)
+        {
+            if (game == null) throw new ArgumentNullException(nameof(game));
+            var pool = DeckbuildingRules.ZilliaxFunctionalModules;
+            int firstIndex = game.Random.Next(pool.Length);
+            int secondIndex = game.Random.Next(pool.Length - 1);
+            if (secondIndex >= firstIndex) secondIndex++;
+            var first = Cards.FromId(pool[firstIndex]);
+            var second = Cards.FromId(pool[secondIndex]);
+            int linkedCosmeticDbf = first[DeckbuildingRules.ZilliaxLinkedCosmeticModuleTag];
+            var cosmetic = linkedCosmeticDbf != 0 ? Cards.FromAssetId(linkedCosmeticDbf) : null;
+            if (cosmetic != null && !DeckbuildingRules.IsZilliaxCard(cosmetic.Id)) cosmetic = null;
+            return Zilliax(first, second, cosmetic);
+        }
 
         public static Card Creation(Card dragon, Card undead)
         {
@@ -137,7 +195,7 @@ namespace SabberStoneCore.Actions
                 source.Card[GameTag.AFFECTED_BY_SPELL_POWER] != 0)
                 tags[GameTag.AFFECTED_BY_SPELL_POWER] = source[GameTag.AFFECTED_BY_SPELL_POWER];
             bool watfin = source.Game.IdEntityDic.TryGetValue(source[GameTag.CREATOR],out var creator) && creator.Card.Id == "JAIL_EVENT_100";
-            if (!watfin && source.Card.Id != "CATA_470t1" && source.Card.Id != "JAIL_504t3p" && source.Card.Id != "LOOTA_BOSS_50t" && source.Card.Id != "ICC_828t" && source.Card.Id != "JAIL_EVENT_100t") return;
+            if (!watfin && !IgnisWeaponRules.IsCrafted(source.Card) && !IsZilliaxComposed(source.Card) && source.Card.Id != "CATA_470t1" && source.Card.Id != "JAIL_504t3p" && source.Card.Id != "LOOTA_BOSS_50t" && source.Card.Id != "ICC_828t" && source.Card.Id != "JAIL_EVENT_100t") return;
             if (!watfin && source.Card[GameTag.MODULAR_ENTITY_PART_1] == 0) return;
             // Historical snapshots cannot consult the later live object or the uncomposed registry token.
             foreach (var tag in source.Card.Tags.Keys)
@@ -146,10 +204,11 @@ namespace SabberStoneCore.Actions
 
         private static IEnumerable<IAura> AuraParts(IAura aura) => aura is MultiAura multi
             ? multi.SelectMany(AuraParts) : new[] { aura };
-        private static bool CompositeMinion(Card card) => card != null && (card.Id == "CATA_470t1" || card.Id == "ICC_828t" && card[GameTag.MODULAR_ENTITY_PART_2] != 0);
+        internal static bool IsCompositeMinion(Card card) => card != null
+            && (card.Id == "CATA_470t1" || (card.Id == "ICC_828t" && card[GameTag.MODULAR_ENTITY_PART_2] != 0) || IsZilliaxComposed(card));
         internal static void ActivateHandAuras(IPlayable source)
         {
-            if (CompositeMinion(source.Card) && source.Power?.Aura is MultiAura multi
+            if (IsCompositeMinion(source.Card) && source.Power?.Aura is MultiAura multi
                 && AuraParts(multi).Any(a => a is AdaptiveCostEffect)) ((IAura)multi).Activate(source);
         }
         internal static void ActivateAuras(MultiAura definition, IPlayable source, bool cloning)
@@ -169,7 +228,7 @@ namespace SabberStoneCore.Actions
         }
         internal static int ApplyAdaptive(AdaptiveCostEffect fallback, int cost)
         {
-            if (!CompositeMinion(fallback?.Owner.Card) || !(fallback.Owner.OngoingEffect is MultiAura multi))
+            if (!IsCompositeMinion(fallback?.Owner.Card) || !(fallback.Owner.OngoingEffect is MultiAura multi))
                 return fallback?.Apply(cost) ?? cost;
             foreach (var aura in AuraParts(multi).OfType<AdaptiveCostEffect>()) cost = aura.Apply(cost);
             return cost;
@@ -211,7 +270,8 @@ namespace SabberStoneCore.Actions
             c[GameTag.CHOOSE_BOTH] != 0 ? Array.Empty<Card>() : ChooseOneOptions.Resolve(Cards.FromAssetId(stack.Number));
         private static void RunChosen(Game g, Controller c, IEntity s, IPlayable t, TaskStack stack)
         {
-            var options = c[GameTag.CHOOSE_BOTH] != 0 ? ChooseOneOptions.Resolve(Cards.FromAssetId(stack.Number))
+            var parent = Cards.FromAssetId(stack.Number);
+            var options = c[GameTag.CHOOSE_BOTH] != 0 ? ChooseOneOptions.CombinedOrder(parent, ChooseOneOptions.Resolve(parent))
                 : stack.Playables.Select(p => p.Card).ToArray();
             foreach (var option in options)
                 option.Power?.PowerTask?.Process(g, c, s, ComponentTarget(option, (IPlayable)s, t), new TaskStack());

@@ -361,8 +361,6 @@ namespace SabberStoneCore.Enchants
 
 		public override void ApplyAura(Playable entity, EffectOperator @operator, int value)
 		{
-			if (@operator == EffectOperator.SUB_TO_ONE && entity.Game.HistoricalCardReplay)
-				@operator = EffectOperator.SUB;
 			Playable.CostManager costManager = entity._costManager;
 			if (costManager == null)
 			{
@@ -384,8 +382,6 @@ namespace SabberStoneCore.Enchants
 
 		public override void RemoveAura(Playable entity, EffectOperator @operator, int value)
 		{
-			if (@operator == EffectOperator.SUB_TO_ONE && entity.Game.HistoricalCardReplay)
-				@operator = EffectOperator.SUB;
 			entity._costManager?.RemoveCostAura(@operator, value);
 		}
 	}
@@ -431,10 +427,15 @@ namespace SabberStoneCore.Enchants
 				}
 			}
 
-			if (entity is Character)
-				base.Apply(entity, @operator, value);
-			else
-				new Effect(Enums.GameTag.ATK, @operator, value).ApplyTo(entity);
+            if (entity is Character)
+            {
+                var hero = entity as Hero;
+                int previous = hero?.AttackWithoutWeapon ?? 0;
+                base.Apply(entity, @operator, value);
+                hero?.RecordHeistAttackGain(previous);
+            }
+            else
+                new Effect(Enums.GameTag.ATK, @operator, value).ApplyTo(entity);
 		}
 
 		public override void Remove(Playable entity, EffectOperator @operator, int value)
@@ -463,8 +464,13 @@ namespace SabberStoneCore.Enchants
 		{
 			// An ATK aura has a slot only on characters and weapons; a spell or Location's AuraEffects has no
 			// ATK index, so skip instead of indexing past it.
-			if (entity is Character || entity is Weapon)
-				base.ApplyAura(entity, @operator, value);
+            if (entity is Character || entity is Weapon)
+            {
+                var hero = entity as Hero;
+                int previous = hero?.AttackWithoutWeapon ?? 0;
+                base.ApplyAura(entity, @operator, value);
+                hero?.RecordHeistAttackGain(previous);
+            }
 		}
 
 		public override void RemoveAura(Playable entity, EffectOperator @operator, int value)
@@ -588,6 +594,16 @@ namespace SabberStoneCore.Enchants
 	internal class CantBeTargetedBySpells : SelfContainedBoolAttr<CantBeTargetedBySpells, Character>
 	{
 		public override GameTag Tag => GameTag.CANT_BE_TARGETED_BY_SPELLS;
+
+		public override void Apply(Character entity, EffectOperator @operator, int value)
+		{
+			if (@operator != EffectOperator.SET)
+				throw new ArgumentOutOfRangeException(nameof(@operator), @operator, null);
+			entity.CantBeTargetedBySpells = value > 0;
+		}
+
+		public override void Remove(Character entity, EffectOperator @operator, int value)
+			=> entity.CantBeTargetedBySpells = false;
 
 		protected override ref int GetAuraRef(AuraEffects auraEffects)
 		{

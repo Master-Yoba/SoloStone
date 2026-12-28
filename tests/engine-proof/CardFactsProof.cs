@@ -60,7 +60,7 @@ internal static class CardFactsProof
         int fromExport = ClientRowsFromExport(baseCards, facts, drift.RootElement, export);
         var expected = ClientOverlay.AddTo(baseCards, xmlOverlay);
         var actual = ClientOverlay.AddTo(facts.Cards.Select(e => CardLoader.Build(e, false)).ToArray(), facts.Overlay);
-        Check(expected.Length == 8333 + 9118 && actual.Length == expected.Length, "card count " + actual.Length);
+        Check(expected.Length == 8333 + 9120 && actual.Length == expected.Length, "card count " + actual.Length);
         var differences = new List<string>();
         for (int i = 0; i < expected.Length; i++) Compare(expected[i], actual[i], differences);
         CheckEmpty(differences, "base and overlay cards");
@@ -117,7 +117,8 @@ internal static class CardFactsProof
         var held = drift.GetProperty("allowlist").EnumerateArray().ToDictionary(
             row => row.GetProperty("id").GetString(),
             row => row.GetProperty("fields").EnumerateArray().Select(field => field.GetString()).ToHashSet());
-        var stats = new[] { GameTag.COST, GameTag.ATK, GameTag.HEALTH };
+        var stats = new[] { GameTag.COST, GameTag.ATK, GameTag.HEALTH, GameTag.CARDRACE }
+            .Concat(Card.AdditionalRaceTags.Keys).ToArray();
         foreach (var row in rows)
         {
             if (!held.TryGetValue(row.Id, out var fields) || !export.TryGetValue(row.Id, out var current)) continue;
@@ -161,7 +162,7 @@ internal static class CardFactsProof
         Check(root.GetProperty("meta").GetString() == CardFacts.Meta && root.GetProperty("exportSha256").GetString() == facts.Overlay.ExportSha256,
             "the drift file belongs to this card file");
         var ids = root.GetProperty("clientRows").EnumerateArray().Select(e => e.GetString()).ToList();
-        var overlayIds = new HashSet<string>(facts.Overlay.Cards.Select(d => d.CardId));
+        var overlayIds = new HashSet<string>(facts.Overlay.Cards.Where(d => !d.ScopedSnapshot).Select(d => d.CardId));
         foreach (string id in ids)
         {
             Check(!overlayIds.Contains(id), "a client row is a base row: " + id);
@@ -263,7 +264,7 @@ internal static class CardFactsProof
             Check(hash.GetString() == actual, "text hash: " + row.GetProperty("id").GetString());
             hashed++;
         }
-        Check(hashed == 6915 + 9126, "text hash count " + hashed);
+        Check(hashed == 6916 + 9128, "text hash count " + hashed);
     }
 
     // Guard against a comparison that cannot fail: each mutation must be seen.

@@ -457,7 +457,7 @@ namespace SabberStoneCore.CardSets.Standard
 				},
 				Trigger = new Trigger(TriggerType.DEATH)
 				{
-					SingleTask = new TempManaTask(1)
+					SingleTask = new CustomTask((g, c, s, t, stack) => new SabberStoneCore.EffectSystem.EffectContext(g, c.Id, s.Id, stack: stack).RefreshMana(1))
 				}
 			}));
 
@@ -1105,7 +1105,7 @@ namespace SabberStoneCore.CardSets.Standard
 					{
 						if (minions.Length > 1) g.OnRandomHappened(true);
 						drawnMinion = minions[minions.Length == 1 ? 0 : g.Random.Next(minions.Length)];
-						Generic.Draw(c, drawnMinion);
+						drawnMinion = Generic.Draw(c, drawnMinion);
 					}
 
 					// The drawn minion's own triggers may have drawn more cards (e.g. EDR_260t), so the
@@ -1117,7 +1117,7 @@ namespace SabberStoneCore.CardSets.Standard
 					{
 						if (spells.Length > 1) g.OnRandomHappened(true);
 						drawnSpell = spells[spells.Length == 1 ? 0 : g.Random.Next(spells.Length)];
-						Generic.Draw(c, drawnSpell);
+						drawnSpell = Generic.Draw(c, drawnSpell);
 					}
 
 					if (drawnMinion != null && drawnSpell != null
@@ -1345,7 +1345,7 @@ namespace SabberStoneCore.CardSets.Standard
 			// --------------------------------------------------------
 			cards.Add("BOT_566", new CardDef(new Power
 			{
-				Aura = new SummoningPortalAura(deathrattleOnly: true),
+				Aura = new Aura(AuraType.HAND, Effects.ReduceCost(3)) { Condition = SelfCondition.IsDeathrattleMinion },
 				Trigger = new Trigger(TriggerType.PLAY_MINION)
 				{
 					TriggerSource = TriggerSource.FRIENDLY,
@@ -1510,7 +1510,7 @@ namespace SabberStoneCore.CardSets.Standard
 				//	new AddStackTo(EntityType.HAND))
 				DeathrattleTask = ComplexTask.Create(
 					GetCapturedCardTask.Task,
-					new AddStackTo(EntityType.HAND))
+					new AddStackTo(EntityType.DECK))
 			}));
 
 			// ----------------------------------- ENCHANTMENT - PRIEST

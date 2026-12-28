@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 
@@ -19,8 +20,14 @@ internal static partial class ClientBindings
 
     internal static string[] Alternatives(string row) => row.Split(new[] { " | " }, StringSplitOptions.None);
 
+    internal static bool ValidEnumValue(string value) =>
+        value != null && value.Length > 0
+        && (long.TryParse(value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out _)
+            || ulong.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out _));
+
     internal static bool ValidAlternatives(string[][] alternatives) =>
-        alternatives.All(p => p.Length == 5 && p[0].Length == 1 && "ATMCFPE".Contains(p[0]))
+        alternatives.All(p => p.Length == 5 && p[0].Length == 1 && "ATMCFPEV".Contains(p[0])
+            && (p[0] != "V" || p[2].Length > 0 && p[3].Length > 0 && ValidEnumValue(p[4])))
         && (alternatives.Length == 1 || alternatives.Length == 2 && alternatives.All(p =>
             (p[0] == "M" || p[0] == "C") && p[1] != "*" && p[1].Length > 0
             && p[2].Length > 0 && p[3].Length > 0 && p[4].IndexOf('(') > 0 && p[4].EndsWith(")", StringComparison.Ordinal)));

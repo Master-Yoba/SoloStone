@@ -35,6 +35,9 @@ namespace SabberStoneCore.Actions
             return new RuneRequirements(blood, frost, unholy);
         }
         public static bool IsLegalForClass(RuneRequirements requirements, CardClass heroClass) =>
-            heroClass != CardClass.DEATHKNIGHT || requirements.Total <= 3;
+            IsLegalForClass(requirements, heroClass, CardClass.INVALID);
+
+        public static bool IsLegalForClass(RuneRequirements requirements, CardClass heroClass, CardClass touristClass) =>
+            (heroClass != CardClass.DEATHKNIGHT && touristClass != CardClass.DEATHKNIGHT) || requirements.Total <= 3;
     }
 }

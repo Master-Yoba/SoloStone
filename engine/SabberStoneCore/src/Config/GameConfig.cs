@@ -122,6 +122,12 @@ namespace SabberStoneCore.Config
 		public FormatType FormatType { get; set; } = FormatType.FT_STANDARD;
         // An Arena match uses drafted lists. Classic format and class restrictions still apply.
         public bool DraftedDecks { get; set; }
+        // Explicit opt-in for constructed matches that enforce hero-class, Tourist, and Rune deck legality at Bind time.
+        [field: NonSerialized]
+        public bool EnforceConstructedClasses { get; set; }
+        // Per-seat opt-out when a debug scenario overrides Player 2's hero class independently of its deck.
+        [field: NonSerialized]
+        public bool AllowUnrestrictedPlayer2Deck { get; set; }
 
 
 		/// <summary>
@@ -206,9 +212,6 @@ namespace SabberStoneCore.Config
 		/// </summary>
 		public long? RandomSeed { get; set; }
 
-		// Only schema-2 replay hosts may select this; MemberwiseClone preserves it.
-		internal bool LegacyPoolReplay { get; set; }
-
 		/// <summary>
 		/// Which card pool this match's random effects (random minions, random cards, random spells, Discover)
 		/// draw from. Classic matches always use the Classic pool. Other formats use this setting independently
@@ -216,20 +219,6 @@ namespace SabberStoneCore.Config
 		/// </summary>
 		public GenerationFormat PoolFormat { get; set; } = GenerationFormat.Standard;
 		internal GenerationFormat EffectivePoolFormat => FormatType == FormatType.FT_CLASSIC ? GenerationFormat.Classic : PoolFormat;
-
-		// Replay hosts set this for records written before the random pool policy was recorded: they keep the
-		// frozen legacy lists, like UnversionedDarkGiftReplay does for gifts. MemberwiseClone preserves it.
-		internal bool UnversionedRandomPoolReplay { get; set; }
-
-		// This historical format shared Loti and transform option tags, advertised two branches,
-        // and left chosen GENERAL previews visible. Keep the serialized field name.
-		internal bool LegacyTransformedOptionTags { get; set; }
-
-        // Replays recorded before branch effects and native hero-power sub-options.
-        internal bool LegacyChoiceResolution { get; set; }
-
-        // Journals recorded before #574 shuffled each replaced card back immediately.
-        internal bool LegacyMulliganOrder { get; set; }
 
 		// Set by Game.MarkSearchCopy on an NPC's search copy; MemberwiseClone carries it to every clone of that copy.
 		internal bool SearchCopy { get; set; }
@@ -255,7 +244,8 @@ namespace SabberStoneCore.Config
 			Player1Loadout?.Count > 0 || Player2Loadout?.Count > 0 ||
 			Player1StartingBoard?.Count > 0 || Player2StartingBoard?.Count > 0 ||
 			Player1StartingHand?.Count > 0 || Player2StartingHand?.Count > 0 ||
-			Player1StartingWeapon != null || Player2StartingWeapon != null;
+			Player1StartingWeapon != null || Player2StartingWeapon != null ||
+			Player1ScriptDataNum1?.Count > 0 || Player2ScriptDataNum1?.Count > 0;
 
         [field: NonSerialized]
         public Action<Game> PreOpeningSetup { get; set; }
@@ -300,6 +290,15 @@ namespace SabberStoneCore.Config
 		/// <summary>Player 2's loadout; see <see cref="Player1Loadout"/>.</summary>
 		[field: NonSerialized]
 		public IReadOnlyList<string> Player2Loadout { get; set; }
+
+		/// <summary>Per-match TAG_SCRIPT_DATA_NUM_1 values stamped on matching cards created for Player 1 (e.g. Duels
+		/// "(Improves during run)" Signature Treasures). Carried through Game clones.</summary>
+		[field: NonSerialized]
+		public IReadOnlyDictionary<string, int> Player1ScriptDataNum1 { get; set; }
+
+		/// <summary>Player 2's per-match TAG_SCRIPT_DATA_NUM_1 values; see <see cref="Player1ScriptDataNum1"/>.</summary>
+		[field: NonSerialized]
+		public IReadOnlyDictionary<string, int> Player2ScriptDataNum1 { get; set; }
 
 		/// <summary>Minions Player 1 has in play when the game starts (a run boss's starting board, e.g. Brimstone Warden's
 		/// Stone Golems); they are on the board from the first turn, before the mulligans.</summary>

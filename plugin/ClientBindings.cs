@@ -26,7 +26,7 @@ internal sealed class NativeCardDrift
 // V1 (release plan 2a.3): does the running client still have what this plugin binds to? The rows come from plugin/client-bindings.txt, built
 // from the compiled plugin by `tool bindings` and spot-checked by the launcher suite. Unity-free, so tests run it on planted rows.
 // Row: kind, assembly (* when the plugin only knows a name), type, member, signature. Kinds: A assembly, T type, M method, C constructor,
-// F field, P property, E iterator a transpiler patches. Signature: * for any, (params), return(params), or a field's type.
+// F field, P property, E iterator a transpiler patches, V enum member value. Signature: * for any, (params), return(params), a field's type, or an enum's integer value.
 internal static partial class ClientBindings
 {
     internal const string Resource = "client-bindings.txt";
@@ -62,8 +62,8 @@ internal static partial class ClientBindings
             {
                 try
                 {
-                    if (Present(target, client, methods, signatures, alternatives.Length > 1)) break;
-                    problems.Add(Describe(target));
+                    if (Present(target, client, methods, signatures, alternatives.Length > 1, out string detail)) break;
+                    problems.Add(detail ?? Describe(target));
                 }
                 catch (Exception error) when (!(error is OutOfMemoryException))
                 {
@@ -98,17 +98,34 @@ internal static partial class ClientBindings
             case "T": return "type " + p[2];
             case "F": return "field " + p[2] + "." + p[3];
             case "P": return "property " + p[2] + "." + p[3];
+            case "V": return "enum value " + p[2] + "." + p[3] + "=" + p[4];
             default: return "method " + p[2] + "." + p[3] + (p[4] == "*" ? "" : " " + p[4]);
         }
     }
 
-    private static bool Present(string[] p, Client client, Dictionary<Type, MethodBase[]> methods, Dictionary<MethodBase, string[]> signatures, bool exactAlternative)
+    internal static string FormatEnumValue(object value) =>
+        value is ulong unsigned
+            ? unsigned.ToString(System.Globalization.CultureInfo.InvariantCulture)
+            : Convert.ToInt64(value, System.Globalization.CultureInfo.InvariantCulture).ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+    private static bool Present(string[] p, Client client, Dictionary<Type, MethodBase[]> methods, Dictionary<MethodBase, string[]> signatures, bool exactAlternative, out string detail)
     {
+        detail = null;
         string kind = p[0], assembly = p[1], type = p[2], member = p[3], signature = p[4];
         if (kind == "A") return client.Assembly(assembly);
         Type owner = client.Type(assembly, type);
         if (owner == null) return false;
         if (kind == "T") return true;
+        if (kind == "V")
+        {
+            if (!owner.IsEnum) return false;
+            FieldInfo field = owner.GetField(member, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.DeclaredOnly);
+            if (field == null || !field.IsLiteral) return false;
+            string actual = FormatEnumValue(field.GetRawConstantValue());
+            if (actual == signature) return true;
+            detail = Describe(p) + " (client has " + actual + ")";
+            return false;
+        }
         if (kind == "C") return FindMethods(owner, methods).Any(method => method is ConstructorInfo && Matches(method, signature, signatures)
             && (!exactAlternative || method.GetMethodBody() != null));
         if (exactAlternative) return FindMethods(owner, methods).Any(method => method is MethodInfo && method.Name == member

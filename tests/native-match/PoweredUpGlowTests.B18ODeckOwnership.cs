@@ -9,6 +9,7 @@ using SabberStoneCore.Model;
 internal static partial class NativeUIProbe
 {
     internal static bool active;
+    public static bool Active => active;
     internal static LocalProfile Profile;
 }
 

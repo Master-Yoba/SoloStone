@@ -1,7 +1,9 @@
 using SabberStoneCore.Actions;
 using SabberStoneCore.Enums;
+using SabberStoneCore.Enchants;
 using SabberStoneCore.Model;
 using SabberStoneCore.Model.Entities;
+using SabberStoneCore.Tasks.SimpleTasks;
 using static Core2026Proof;
 
 internal static class CardPowerWiringProof
@@ -19,6 +21,7 @@ internal static class CardPowerWiringProof
             ["JAIL_303"] = "JAIL_303e",
             ["LOOT_161"] = "LOOT_161e",
             ["TLC_603"] = "TLC_603e",
+            ["TOY_830"] = "TOY_830e",
             ["TRL_409"] = "TRL_409e"
         };
         var cards = Cards.All.ToArray();
@@ -37,8 +40,10 @@ internal static class CardPowerWiringProof
         var game = QuestLifecycleProof.Fixture();
         var p = game.Player1;
         int deckSize = p.DeckZone.Count;
-        var malorne = (Minion)Play(game, p, "GVG_035");
-        Core2026Proof.Check(p.DeckZone.Count == deckSize, "Malorne does not shuffle on play");
+        var modern = (Minion)Play(game, p, "GVG_035");
+        Core2026Proof.Check(p.DeckZone.Count == deckSize && p.BoardZone.Contains(modern) && !modern.IsDormant,
+            "modern Malorne does not shuffle on play and enters play awake");
+        var malorne = PlayShuffleBeast(game, p);
         Kill(game, malorne);
         Core2026Proof.Check(p.DeckZone.Count == deckSize + 1 && p.DeckZone.Contains(malorne)
             && p.GraveyardZone.IsEmpty && game.HistoryFacts.Query.Deaths().Single().EntityId == malorne.Id,
@@ -46,8 +51,8 @@ internal static class CardPowerWiringProof
         var resurrect = Add(p, "BRM_017");
         Core2026Proof.Check(resurrect.IsPlayableByPlayer, "Malorne's death makes Resurrect playable with an empty graveyard");
         PlayEntity(game, p, resurrect);
-        var resurrected = p.BoardZone.Single();
-        Core2026Proof.Check(resurrected.Card == malorne.Card && resurrected.Id != malorne.Id
+        var resurrected = p.BoardZone.Single(m => m.Id != modern.Id);
+        Core2026Proof.Check(resurrected.Card.Id == "GVG_035" && resurrected.Id != malorne.Id && resurrected.Id != modern.Id
             && resurrected.AttackDamage == 9 && resurrected.Health == 7 && malorne.Zone == p.DeckZone,
             "Resurrect creates fresh Malorne and leaves the original in deck");
         Core2026Proof.Check(Generic.Draw(p, malorne) == malorne && malorne.Zone == p.HandZone,
@@ -67,10 +72,50 @@ internal static class CardPowerWiringProof
         Console.WriteLine($"PASS card power wiring: {cards.Length} cards swept, {attachments.Count} payload Deathrattles and 2 play/death proofs");
     }
 
+    // The retired pre-rework Malorne shuffle-on-death behavior, kept as a cloned card so the canonical
+    // GVG_035 stays on its modern Dormant Deathrattle.
+    private static Card ShuffleBeast()
+    {
+        var card = Cards.FromId("GVG_035").Clone();
+        card.Power = new Power { DeathrattleTask = new MoveToDeck(EntityType.SOURCE) };
+        card.Dormant = null;
+        card.ConsumesHistory = false;
+        return card;
+    }
+
+    private static Minion PlayShuffleBeast(Game game, Controller p)
+    {
+        var source = Generic.DrawCard(p, ShuffleBeast());
+        PlayEntity(game, p, source);
+        return (Minion)source;
+    }
+
     private static void PayloadDeathrattle(string cardId, string attachmentId)
     {
         var game = QuestLifecycleProof.Fixture();
         var p = game.Player1;
+        if (cardId == "TOY_830")
+        {
+            var bodyToy = (Minion)Play(game, p, cardId);
+            var chosen = new List<Card>();
+            while (p.Choice != null && chosen.Count < 3)
+            {
+                int choiceId = p.Choice.Choices[0];
+                chosen.Add(game.IdEntityDic[choiceId].Card);
+                PlayerDecisionProof.Answer(game, choiceId);
+            }
+            var att = game.IdEntityDic.Values.OfType<Enchantment>().Single(e => e.Card.Id == attachmentId);
+            Core2026Proof.Check(att.Target == bodyToy && att.Creator == bodyToy && bodyToy.AppliedEnchantments.Contains(att),
+                cardId + " attaches its payload Deathrattle to the Battlecry minion");
+            var entries = PayloadRules.Entries(att, 104641).ToArray();
+            Core2026Proof.Check(chosen.Count == 3 && entries.Select(e => e.Card).SequenceEqual(chosen),
+                cardId + " Battlecry captures the intended payload");
+            Kill(game, bodyToy);
+            Core2026Proof.Check(p.BoardZone.Count == 1 && p.BoardZone[0].Card == chosen[0]
+                && p.BoardZone[0].AppliedEnchantments.Any(e => e.Card.Id == attachmentId),
+                cardId + " Deathrattle executes the installed payload");
+            return;
+        }
         IPlayable payload = cardId switch
         {
             "BT_126" => Summon(p, "CS2_182"),

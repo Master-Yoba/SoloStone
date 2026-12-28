@@ -129,6 +129,10 @@ namespace SabberStoneCore.Model.Zones
                 entity.Zone = null;
                 return entity;
             }
+            // A revealed, consumed secret is public and counts once, including deferred death-trigger continuations.
+            // Stolen, destroyed face-down, or otherwise removed secrets do not count.
+            if (entity.Zone == this && entity.Card.IsSecret && entity[GameTag.REVEALED] == 1)
+                Controller[Actions.CombatRules.SecretTriggeredCount]++;
             return base.Remove(entity);
         }
 
@@ -179,6 +183,26 @@ namespace SabberStoneCore.Model.Zones
             reveal.Entity.Tags[GameTag.ZONE] = (int)Type;
             reveal.Entity.Tags[GameTag.ZONE_POSITION] = entity.ZonePosition + 1;
             Game.PowerHistory.Add(reveal);
+        }
+
+        internal void AddCoexistingQuest(Spell entity, bool modern)
+        {
+            if (IsFull) throw new ZoneException("The shared secret area is full.");
+            if (modern)
+            {
+                (_modernQuests ??= new List<Spell>()).Add(entity);
+                RevealQuest(entity);
+                entity[GameTag.ZONE] = (int)Type;
+                entity.Zone = this;
+                if (Game.History) entity[GameTag.ZONE_POSITION] = entity.ZonePosition + 1;
+                entity.OrderOfPlay = Game.NextOop;
+                return;
+            }
+            Quest = entity;
+            RevealQuest(entity);
+            entity[GameTag.ZONE] = (int)Type;
+            entity.Zone = this;
+            entity.OrderOfPlay = Game.NextOop;
         }
 
 		public override void ChangeEntity(Spell oldEntity, Spell newEntity)

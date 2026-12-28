@@ -41,7 +41,7 @@ namespace SabberStoneCore.Tasks.SimpleTasks
 			// Only a Hero Power as the source; every other WeaponTask (Battlecry, Deathrattle, spell) is untouched.
 			// The +1 Attack is applied by the Hero Power activation itself (BasicHeroPowerRules.ApplyPoisonedBlade),
 			// so every Hero Power charges the Blade, not only one whose task list reaches this task.
-			if (_card != null && source is HeroPower power && power.Controller == c && c.Hero.Weapon?.Card.Id == "AT_034")
+			if (_card != null && source is HeroPower power && power.Controller == c && c.Hero.Weapon?.Card.IsSameCardAs(Cards.FromId("AT_034")) == true)
 				return TaskState.COMPLETE;
 
 			Weapon weapon = _card != null
@@ -53,7 +53,8 @@ namespace SabberStoneCore.Tasks.SimpleTasks
 
 			weapon.Card.Power?.Aura?.Activate(weapon);
 			weapon.Card.Power?.Trigger?.Activate(weapon);
-			c.Hero.AddWeapon(weapon);
+			using (game.History ? game.PowerHistory.Visual(game, Presentation.VisualPhase.EquipWeapon, source as IPlayable, c.Hero) : null)
+				c.Hero.AddWeapon(weapon);
 
 			return TaskState.COMPLETE;
 		}

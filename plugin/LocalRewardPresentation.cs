@@ -100,6 +100,8 @@ internal sealed class LocalAchievementPresentation
         if (grant.Gold > 0) rewards.Add(grant.Gold + " gold");
         if (grant.Dust > 0) rewards.Add(grant.Dust + " dust");
         if (grant.StandardPacks > 0) rewards.Add(grant.StandardPacks + " Standard pack" + (grant.StandardPacks == 1 ? "" : "s"));
+        if (grant.ExpansionPacks > 0 && !string.IsNullOrEmpty(grant.ExpansionPackType))
+            rewards.Add(grant.ExpansionPacks + " " + ExpansionPackName(grant.ExpansionPackType) + " pack" + (grant.ExpansionPacks == 1 ? "" : "s"));
         if (grant.CardBackId > 0)
         {
             string id = "cardback-" + grant.CardBackId;
@@ -113,6 +115,44 @@ internal sealed class LocalAchievementPresentation
         if (grant.LinkedMilestoneId != null)
             rewards.Add("Linked milestone: " + LocalLadderMilestones.DisplayName(grant.LinkedMilestoneId));
         return rewards.Count == 0 ? "Feats points" : string.Join(", ", rewards);
+    }
+
+    private static string ExpansionPackName(string packType)
+    {
+        switch (packType)
+        {
+            case "SPACE": return "The Great Dark Beyond";
+            case "ISLAND_VACATION": return "Perils in Paradise";
+            case "WONDERS": return "Caverns of Time";
+            case "WHIZBANGS_WORKSHOP": return "Whizbang's Workshop";
+            case "WILD_WEST": return "Showdown in the Badlands";
+            case "TITANS": return "TITANS";
+            case "BATTLE_OF_THE_BANDS": return "Festival of Legends";
+            case "RETURN_OF_THE_LICH_KING": return "March of the Lich King";
+            case "REVENDRETH": return "Murder at Castle Nathria";
+            case "THE_SUNKEN_CITY": return "Voyage to the Sunken City";
+            case "ALTERAC_VALLEY": return "Fractured in Alterac Valley";
+            case "STORMWIND": return "United in Stormwind";
+            case "THE_BARRENS": return "Forged in the Barrens";
+            case "DARKMOON_FAIRE": return "Madness at the Darkmoon Faire";
+            case "SCHOLOMANCE": return "Scholomance Academy";
+            case "BLACK_TEMPLE": return "Ashes of Outland";
+            case "DRAGONS": return "Descent of Dragons";
+            case "DALARAN": return "Rise of Shadows";
+            case "ULDUM": return "Saviors of Uldum";
+            case "TROLL": return "Rastakhan's Rumble";
+            case "BOOMSDAY": return "The Boomsday Project";
+            case "LOOTAPALOOZA": return "Kobolds & Catacombs";
+            case "GILNEAS": return "The Witchwood";
+            case "ICECROWN": return "Knights of the Frozen Throne";
+            case "UNGORO": return "Journey to Un'Goro";
+            case "GANGS": return "Mean Streets of Gadgetzan";
+            case "OG": return "Whispers of the Old Gods";
+            case "TGT": return "The Grand Tournament";
+            case "GVG": return "Goblins vs Gnomes";
+            case "WILD": return "Wild";
+            default: return packType;
+        }
     }
 }
 

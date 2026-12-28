@@ -30,6 +30,28 @@ namespace SabberStoneCore.Actions
         public static bool UsesChooseBoth(IPlayable source, Controller controller = null) =>
             (controller ?? source.Controller).ChooseBoth || source[GameTag.CHOOSE_BOTH] > 0;
 
+        /// <summary>Choose One cards whose own <c>PowerTask</c> already implements the combined form (e.g. Druid of the Scythe).</summary>
+        public static bool HasDedicatedChooseBothPower(string cardId) =>
+            cardId == "TRL_343"       // TRL_343et1 combines all four forms
+            || cardId == "EX1_165"    // OG_044a
+            || cardId == "BRM_010"    // OG_044b
+            || cardId == "AT_042"     // OG_044c
+            || cardId == "UNG_101"    // UNG_101t3
+            || cardId == "ICC_051"    // ICC_051t3
+            || cardId == "ICC_047"    // using choose one 0 option
+            || cardId == "GIL_188"    // GIL_188t3 (4/4 Rush + Taunt)
+            || cardId == "BOT_422"    // Tending Tauren: summon two Treants then buff other minions +1/+1
+            || cardId == "YOG_529";   // using choose one 0 option
+
+        private static readonly Dictionary<string, Func<Game, Controller, IEntity, IPlayable, bool>> HandChoiceHandlers =
+            new Dictionary<string, Func<Game, Controller, IEntity, IPlayable, bool>>(StringComparer.Ordinal);
+
+        internal static void RegisterHandChoice(string sourceCardId, Func<Game, Controller, IEntity, IPlayable, bool> handler)
+        {
+            if (!string.IsNullOrEmpty(sourceCardId) && handler != null)
+                HandChoiceHandlers[sourceCardId] = handler;
+        }
+
 		public static Func<Controller, Game, int, bool> ChoicePick
 			=> delegate (Controller c, Game g, int choice)
 			{
@@ -46,12 +68,13 @@ namespace SabberStoneCore.Actions
 				}
 
                 bool completedDiscover = c.Choice.HistoryDiscoverId != 0;
+                bool deferredHandDiscover = completedDiscover && c.Choice.ChoiceAction == ChoiceAction.HAND;
 				g.Facts.Discover(c.Choice, choice);
 				IPlayable playable = g.IdEntityDic[choice];
 				g.Facts.AdmitDefinition(playable.Card);
                 bool gifted = DarkGifts.IsGiftChoice(c.Choice);
                 DarkGifts.ApplyChosen(c.Choice, playable);
-                if (completedDiscover) DiscoverRealRules.Completed(c.Choice, choice);
+                if (completedDiscover && !deferredHandDiscover) DiscoverRealRules.Completed(c.Choice, choice);
 
 				g.Log(LogLevel.INFO, BlockType.ACTION, "ChoicePick", !g.Logging? "":$"{c.Name} Picks {playable.Card.Name} as choice!");
 
@@ -70,8 +93,20 @@ namespace SabberStoneCore.Actions
 				switch (c.Choice.ChoiceAction)
 				{
 					case ChoiceAction.HAND:
-						if (playable.Zone == c.DeckZone && g.IdEntityDic.TryGetValue(c.Choice.SourceId, out var handChoiceSource)
-							&& handChoiceSource.Card.Id == "DS1_184")
+						if (g.IdEntityDic.TryGetValue(c.Choice.SourceId, out var handChoiceSource)
+							&& handChoiceSource.Card.Id == "VAN_DS1_184" && playable.Zone == c.SetasideZone)
+						{
+							// Classic Tracking already removed all the offers from the deck.
+							CompleteDraw(c, c.SetasideZone.Remove(playable));
+							break;
+						}
+						if (handChoiceSource != null
+							&& HandChoiceHandlers.TryGetValue(handChoiceSource.Card.Id, out var customHandChoice)
+							&& customHandChoice(g, c, handChoiceSource, playable))
+						{
+							break;
+						}
+						if (playable.Zone == c.DeckZone && handChoiceSource?.Card.Id == "DS1_184")
 						{
 							foreach (int id in c.Choice.Choices)
 							{
@@ -90,8 +125,22 @@ namespace SabberStoneCore.Actions
                         }
 						if (RemoveFromZone(c, playable))
 						{
-							AddHandPhase.Invoke(c, playable);
-                            if (gifted) DarkGifts.ResolveSweetDreams(playable);
+                            // Keep Shatter parents intact until Discover completion listeners apply discounts;
+                            // advance Discover Quest only after Shatter drains so its reward cannot burn a split half.
+                            bool advanceQuestAfterShatter = false;
+                            using (c.HandZone.DeferCardStateEntry())
+                            {
+                                AddHandPhase.Invoke(c, playable);
+                                if (gifted) DarkGifts.ResolveSweetDreams(playable);
+                                if (deferredHandDiscover)
+                                {
+                                    AutoPlayRules.CaptureDiscover(c.Choice, choice);
+                                    DiscoverRealRules.NotifyCompletionListeners(c, playable);
+                                    advanceQuestAfterShatter = true;
+                                    deferredHandDiscover = false;
+                                }
+                            }
+                            if (advanceQuestAfterShatter) AutoPlayRules.AdvanceDiscoverQuest(c);
 						}
 						//if (RemoveFromZone(c, playable))
 						//{
@@ -272,6 +321,11 @@ namespace SabberStoneCore.Actions
 						throw new NotImplementedException();
 				}
 
+                if (deferredHandDiscover)
+                {
+                    DiscoverRealRules.Completed(c.Choice, choice);
+                }
+
 				//if (c.Choice.EnchantmentCard != null)
 				//	AddEnchantmentBlock.Invoke(c, c.Choice.EnchantmentCard, g.IdEntityDic[c.Choice.SourceId], playable, 0, 0, 0);
 
@@ -368,8 +422,10 @@ namespace SabberStoneCore.Actions
 
 							// removing old one; it goes back into the deck after the last replacement
 							RemoveFromZone(c, p);
-							if (c.Game.LegacyMulliganOrder) ShuffleIntoDeck(c, null, p);
-							else returned.Add(p);
+                            // Hand removal clears numeric cost modifiers. The physical run card keeps its saved costs.
+                            foreach (var effect in RunDeckRules.CostUpgradesOf(c, p))
+                                effect.ApplyTo(p);
+							returned.Add(p);
 						}
 						foreach (IPlayable p in returned)
 							ShuffleIntoDeck(c, null, p);
@@ -407,9 +463,9 @@ namespace SabberStoneCore.Actions
 					Choices = choices,
 					SourceId = source.Id
 				};
-				// Modern Tracking uses real deck entities; its frozen legacy recipe is not Discover.
+				// Modern Tracking (base and Core) uses real deck entities; the Classic and frozen legacy HAND choices are not Discover.
 				if (type == ChoiceType.GENERAL && action == ChoiceAction.STACK &&
-					(source.Card.AssetId == 69545 || source.Card.Id == "DS1_184"))
+					source.Card.Id is "DS1_184" or "CORE_DS1_184")
 					c.Game.Facts.MarkDiscover(c.Choice);
 				return true;
 			};

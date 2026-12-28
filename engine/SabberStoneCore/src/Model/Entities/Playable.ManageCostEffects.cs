@@ -112,6 +112,7 @@ namespace SabberStoneCore.Model.Entities
 			public void ActivateAdaptiveEffect(AdaptiveCostEffect adaptiveCostEffect)
 			{
 				_adaptiveCostEffect = adaptiveCostEffect;
+				_toBeUpdated = true;
 			}
 
 			/// <summary>
@@ -128,6 +129,7 @@ namespace SabberStoneCore.Model.Entities
 			public void DeactivateAdaptiveEffect()
 			{
 				_adaptiveCostEffect = null;
+				_toBeUpdated = true;
 			}
 
 			/// <summary>
@@ -342,7 +344,7 @@ namespace SabberStoneCore.Model.Entities
             _explicitCost = null;
 			if (OngoingEffect is AdaptiveCostEffect ace)
 				ace.Remove();
-            else if (Card.Id == "CATA_470t1" && Zone?.Type == Enums.Zone.HAND && OngoingEffect is MultiAura combined)
+            else if (GeneratedDefinitionRules.IsCompositeMinion(Card) && Zone?.Type == Enums.Zone.HAND && OngoingEffect is MultiAura combined)
                 combined.Remove();
 
 			if (_history)

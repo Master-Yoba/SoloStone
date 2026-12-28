@@ -83,7 +83,7 @@ internal static class NativeUiTree
             if (NativeShop.HomeStoreReady) Name(box.m_StoreButton, "home.store");
             Name(NativeHelpUI.HomeButton, NativeHelpText.HomeId);
             Name(NativeHelpUI.StatsButton, NativeStatsScreen.HomeId);
-            Name(NativeHelpUI.CreditsButton, NativeCreditsText.HomeId);
+            Name(NativeHelpUI.ReportButton, NativeReportText.HomeButtonId);
             Name(NativeAchievements.HomeButton, NativeAchievements.HomeId);
             // Hidden controls have no test-control identity, including diagnostic rows.
             pressDisabled = PressDisabledButtons?.GetValue(box) as HashSet<PegUIElement>;
@@ -159,13 +159,13 @@ internal static class NativeUiTree
                 node.Add("text", alert.GetInfo()?.m_text);
                 // Post-match popups carry semantic ids (rewards.continue, results.detailed); others stay dialog.<button>.
                 string popupId = alert.GetInfo()?.m_id;
-                Name(alert.m_okayButton, popupId == "LOCAL_FEAT_REWARD" ? "feats.reward.dismiss" : NativeHelpText.DialogButtonId(popupId, "okay") ?? NativeWelcomeText.DialogButtonId(popupId, "okay")
+                Name(alert.m_okayButton, popupId == "LOCAL_FEAT_REWARD" ? "feats.reward.dismiss" : NativeHelpText.DialogButtonId(popupId, "okay") ?? NativeReportText.DialogButtonId(popupId, "okay") ?? NativeWelcomeText.DialogButtonId(popupId, "okay")
                     ?? NativeShopOpenText.DialogButtonId(popupId, "okay")
                     ?? GameLanguage.DialogButtonId(popupId, "okay") ?? LocalRewardPresentation.DialogButtonId(popupId, "okay"));
-                Name(alert.m_confirmButton, NativeHelpText.DialogButtonId(popupId, "confirm") ?? NativeCreditsText.DialogButtonId(popupId, "confirm") ?? NativeStarterText.DialogButtonId(popupId, "confirm")
+                Name(alert.m_confirmButton, NativeHelpText.DialogButtonId(popupId, "confirm") ?? NativeReportText.DialogButtonId(popupId, "confirm") ?? NativeCreditsText.DialogButtonId(popupId, "confirm") ?? NativeStarterText.DialogButtonId(popupId, "confirm")
                     ?? NativeSaveDeleteText.DialogButtonId(popupId, "confirm") ?? NativeDeckGuideText.DialogButtonId(popupId, "confirm") ?? GameLanguage.DialogButtonId(popupId, "confirm")
                     ?? LocalRewardPresentation.DialogButtonId(popupId, "confirm"));
-                Name(alert.m_cancelButton, NativeHelpText.DialogButtonId(popupId, "cancel") ?? NativeCreditsText.DialogButtonId(popupId, "cancel") ?? NativeStarterText.DialogButtonId(popupId, "cancel")
+                Name(alert.m_cancelButton, NativeHelpText.DialogButtonId(popupId, "cancel") ?? NativeReportText.DialogButtonId(popupId, "cancel") ?? NativeCreditsText.DialogButtonId(popupId, "cancel") ?? NativeStarterText.DialogButtonId(popupId, "cancel")
                     ?? NativeSaveDeleteText.DialogButtonId(popupId, "cancel") ?? NativeDeckGuideText.DialogButtonId(popupId, "cancel") ?? GameLanguage.DialogButtonId(popupId, "cancel")
                     ?? LocalRewardPresentation.DialogButtonId(popupId, "cancel"));
                 // The save-delete body carries the player's save name: the denylist reads its header only.
@@ -182,6 +182,11 @@ internal static class NativeUiTree
         try { NativeArena.NameControls(Name, shopControls, shopProxies); }
         catch (Exception error) { snapshot.Elements.Add(new UiElement { Id = "diag:arenaNameFault", Type = "NativeArena", Path = "", Diag = "NameControls " + error.GetType().Name + ": " + error.Message + " @ " + (error.StackTrace ?? "").Split('\n').FirstOrDefault()?.Trim() }); }
         var packDetails = NativePackTestUi.Name(snapshot, Name, shopControls, shopProxies);
+        var adventureDetails = new Dictionary<PegUIElement, NativeAdventureTestUi.Detail>();
+        try { NativeAdventureTestUi.Name(snapshot, Name, shopControls, shopProxies, adventureDetails); }
+        catch (Exception error) { snapshot.Elements.Add(new UiElement { Id = "diag:adventureNameFault", Type = "NativeAdventureTestUi", Path = "", Diag = "Name " + error.GetType().Name + ": " + error.Message + " @ " + (error.StackTrace ?? "").Split('\n').FirstOrDefault()?.Trim() }); }
+        try { NativeDuelsTestUi.Name(Name, shopControls, shopProxies); }
+        catch (Exception error) { snapshot.Elements.Add(new UiElement { Id = "diag:duelsNameFault", Type = "NativeDuelsTestUi", Path = "", Diag = "Name " + error.GetType().Name + ": " + error.Message + " @ " + (error.StackTrace ?? "").Split('\n').FirstOrDefault()?.Trim() }); }
         if (NativeShop.Active)
         {
             var shop = Shop.Get();
@@ -323,7 +328,6 @@ internal static class NativeUiTree
                 }
                 if (NativeProfileSelector.IsSelected(element)) item.Selected = true;
                 if (NativeProfileSelector.OwnsInput(element)) item.Selectable = true;
-                if (item.Id == "report.include-save") { item.Selectable = true; item.Selected = NativeReportUI.IncludeSave; }
                 if (NativeOptionsPanels.CheckState(item.Id, out bool optionChecked)) { item.Selectable = true; item.Selected = optionChecked; }
                 if (contexts.TryGetValue(element, out string owner)) item.Context = owner;
                 if (element is CollectionDeckBoxVisual deckBox)
@@ -345,6 +349,17 @@ internal static class NativeUiTree
                 item.ScrollClipped |= NativeCollectionTestUi.Clipped(item, bounds);
                 if (item.Pack != null && !(item.Pack["shown"] is bool visible && visible)) item.OnScreen = false;
                 if (item.OnScreen) { labelClock.Start(); item.Label = Label(element); labelClock.Stop(); }
+                if (adventureDetails.TryGetValue(element, out var adventure))
+                {
+                    if (!string.IsNullOrEmpty(adventure.Label) && (string.IsNullOrEmpty(item.Label)
+                        || item.Id?.StartsWith("adventure.reward.", StringComparison.Ordinal) == true))
+                    {
+                        item.Label = adventure.Label;
+                        item.AdventureCaption = true;
+                    }
+                    if (adventure.Selected is bool selected) { item.Selectable = true; item.Selected = selected; }
+                    if (adventure.Diagnostic != null) item.Diag = (item.Diag + " " + adventure.Diagnostic).Trim();
+                }
                 if (item.Id != null && item.Id.StartsWith(NativePremiumRewards.DoneId, StringComparison.Ordinal)) item.Label = "Continue premium rewards";
                 // Off-screen elements never block idle, so only on-screen ones pay for the tween scan.
                 if (item.OnScreen) { tweenClock.Start(); item.Tweening = TweenCount != null && ((int)TweenCount.Invoke(null, new object[] { element.gameObject }) != 0

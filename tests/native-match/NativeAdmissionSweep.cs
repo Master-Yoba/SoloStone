@@ -36,9 +36,66 @@ internal static partial class Program
         if ((onlyCard == null || onlyCard == "VAN_EX1_323") && LocalDecks.ClassicStarters.Count != 0)
             ClassicJaraxxusHistory(admission: true);
         RunTreasureAdmission(onlyCard);
+        WildTouristsAdmission(onlyCard);
         if (onlyCard == null) TombsChapterAdmission();
         FinishAdmissionSweep();
         if (onlyCard == null) ChaosStrikeHistory();
+    }
+
+    private static void WildTouristsAdmission(string onlyCard = null)
+    {
+        string[] tourists = {
+            "VAC_336", "VAC_340", "VAC_413", "VAC_424", "VAC_437", "VAC_450", "VAC_501",
+            "VAC_503", "VAC_507", "VAC_519", "VAC_957", "WORK_013", "WORK_063"
+        };
+        var sendHumanOptions = typeof(NativeMatch).GetMethod("SendHumanOptions",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        foreach (string touristId in tourists)
+        {
+            if (onlyCard != null && onlyCard != touristId) continue;
+            foreach (bool npc in new[] { false, true })
+            {
+                var (match, capture) = AnimationMatch(botTurn: npc, deck: NpcCatalog.All[0].DeckId);
+                var owner = match.Game.CurrentPlayer;
+                owner.BaseMana = 10;
+                owner.UsedMana = 0;
+                if (touristId == "VAC_957")
+                {
+                    SabberStoneCore.Model.Entities.Entity.FromCard(owner, SabberStoneCore.Model.Cards.FromId("CS2_231"), zone: owner.BoardZone);
+                    SabberStoneCore.Model.Entities.Entity.FromCard(owner.Opponent, SabberStoneCore.Model.Cards.FromId("CS2_200"), zone: owner.Opponent.BoardZone);
+                }
+                if (touristId == "WORK_063")
+                {
+                    SabberStoneCore.Actions.Generic.DrawCard(owner, SabberStoneCore.Model.Cards.FromId("CS2_024"));
+                    SabberStoneCore.Actions.Generic.DrawCard(owner, SabberStoneCore.Model.Cards.FromId("CS2_032"));
+                }
+                var card = SabberStoneCore.Actions.Generic.DrawCard(owner, SabberStoneCore.Model.Cards.FromId(touristId));
+                FlushFieldHistory(match);
+                if (npc)
+                {
+                    var playTask = owner.Options().First(option => option.PlayerTaskType == SabberStoneCore.Tasks.PlayerTasks.PlayerTaskType.PLAY_CARD && option.Source?.Id == card.Id);
+                    match.ActNpc(new GoldenDecision(BotAction.From(playTask), 0, 1, 1, "Exhausted", null, null));
+                    int guard = 0;
+                    while (owner.Choice != null && guard++ < 4)
+                    {
+                        var pick = SabberStoneCore.Tasks.PlayerTasks.ChooseTask.Pick(owner, owner.Choice.Choices[0]);
+                        match.ActNpc(new GoldenDecision(BotAction.From(pick), 0, 1, 1, "Exhausted", null, null));
+                    }
+                }
+                else
+                {
+                    sendHumanOptions.Invoke(match, null);
+                    var options = capture.Last<AllOptions>(14);
+                    int idx = options.Options.FindIndex(option => option.MainOption?.Id == card.Id && option.MainOption.PowerKeyword == 0);
+                    match.SendOption(options.Id, idx, 0, -1, 1);
+                    int guard = 0;
+                    while (owner.Choice != null && guard++ < 4)
+                        match.SendChoices(capture.Last<EntityChoices>(17).Id, new List<int> { owner.Choice.Choices[0] });
+                }
+                Check(owner.Choice == null, touristId + " seat " + owner.PlayerId + " completes all choices");
+                AdmitFixture("wild-tourists", touristId, owner.PlayerId, capture.HistorySnapshots(), match.Game);
+            }
+        }
     }
 
     private static void LegacyHeroAdmission()

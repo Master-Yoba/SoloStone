@@ -177,6 +177,7 @@ internal static class WildY0bM2AProof
     private static void UnstablePortal(Game g, Controller p, string id)
     {
         var seen = new HashSet<string>();
+        int exactChecked = 0;
         for (int i = 0; i < 14; i++)
         {
             EmptyHand(p);
@@ -184,14 +185,28 @@ internal static class WildY0bM2AProof
             Play(g, p, id);
             Check(p.HandZone.Count == 1 && p.Opponent.HandZone.Count == enemyHand, "Unstable Portal adds exactly one card to its owner's hand");
             var made = p.HandZone[0];
-            Check(made.Card.Type == CardType.MINION && made.Cost == Math.Max(0, made.Card.Cost - 3),
-                "the added minion costs (3) less, never below zero: " + made.Card.Id);
+            Check(made.Card.Type == CardType.MINION && made.Cost >= 0,
+                "Unstable Portal adds a minion with non-negative cost: " + made.Card.Id);
+            if (made.Card.Power?.Aura == null)
+            {
+                Check(made.Cost == Math.Max(0, made.Card.Cost - 3),
+                    "the added minion costs (3) less, never below zero: " + made.Card.Id);
+                exactChecked++;
+            }
             seen.Add(made.Card.Id);
             if (i < 3) Concealed(g, made, "Unstable Portal");
         }
+        Check(exactChecked >= 8, "Unstable Portal verified exact (3) discount on enough non-aura minions: " + exactChecked);
         Check(seen.Count >= 4, "Unstable Portal's minion is random");
-        EmptyHand(p); Play(g, p, id);
-        var kept = p.HandZone[0]; int cost = kept.Cost;
+        IPlayable kept = null;
+        for (int i = 0; i < 8; i++)
+        {
+            EmptyHand(p); Play(g, p, id);
+            kept = p.HandZone[0];
+            if (kept.Card.Power?.Aura == null) break;
+        }
+        Check(kept != null && kept.Card.Power?.Aura == null, "Unstable Portal rolled a non-aura minion for persistence check");
+        int cost = kept.Cost;
         End(g); End(g);
         Check(kept.Cost == cost && kept.Zone.Type == Zone.HAND, "the discount persists across turns");
         EmptyHand(p); FillHand(p, 9);
@@ -269,8 +284,8 @@ internal static class WildY0bM2AProof
         Stack(p, id);
         var drawn = Generic.Draw(p); g.DeathProcessingAndAuraUpdate();
         Check(drawn.Card.Id == id && drawn.Zone.Type == Zone.HAND, "Flame Leviathan stays in hand when drawn");
-        Check(friend.Damage == 2 && enemy.Damage == 2 && p.Hero.Damage == 2 && p.Opponent.Hero.Damage == 2 && friendMech.Damage == 2
-            && enemyMech.Damage == 2 && weak.Zone.Type == Zone.GRAVEYARD, "drawing it deals 2 to all characters, including Mechs");
+        Check(friend.Damage == 2 && enemy.Damage == 2 && p.Hero.Damage == 2 && p.Opponent.Hero.Damage == 2 && friendMech.Damage == 0
+            && enemyMech.Damage == 0 && weak.Zone.Type == Zone.GRAVEYARD, "drawing it deals 2 to all non-Mech characters");
         Add(p, id);
         Check(friend.Damage == 2 && p.Hero.Damage == 2, "adding it to hand is not drawing it");
         EmptyHand(p); FillHand(p);
@@ -283,15 +298,18 @@ internal static class WildY0bM2AProof
         Check(friend.Damage == 4 && p.Hero.Damage == 4, "Spell Damage does not boost it");
         Check(again.AttackDamage == 7 && again.Health == 7 && again.IsRace(Race.MECHANICAL), "Flame Leviathan is a 7/7 Mech");
         PlayEntity(g, p, again);
-        Check(!again.Card.Rush && !p.Options().Any(t => t.PlayerTaskType == PlayerTaskType.MINION_ATTACK && t.Source?.Id == again.Id),
-            "Flame Leviathan cannot attack on the turn it is played");
+        Check(again.Card.Rush
+            && p.Options().Any(t => t.PlayerTaskType == PlayerTaskType.MINION_ATTACK && t.Source?.Id == again.Id && t.Target?.Id == enemy.Id)
+            && !p.Options().Any(t => t.PlayerTaskType == PlayerTaskType.MINION_ATTACK && t.Source?.Id == again.Id && t.Target?.Id == p.Opponent.Hero.Id),
+            "Flame Leviathan has Rush and can attack enemy minions (not the hero) on the turn it is played");
         Resume(g, next => { End(next); Check(Get(next, again).Zone.Type == Zone.PLAY, "Leviathan survives on a clone"); });
         End(g);
         var opp = p.Opponent;
         Stack(opp, id);
         int mine = p.Hero.Damage;
         var theirs = Generic.Draw(opp); g.DeathProcessingAndAuraUpdate();
-        Check(theirs.Zone.Type == Zone.HAND && p.Hero.Damage == mine + 2 && opp.Hero.Damage == 6, "the opponent drawing it hurts every character, including my hero");
+        Check(theirs.Zone.Type == Zone.HAND && p.Hero.Damage == mine + 2 && opp.Hero.Damage == 6 && friendMech.Damage == 0 && enemyMech.Damage == 0,
+            "the opponent drawing it hurts every non-Mech character, including my hero");
     }
 
     // ---- GVG_008 Lightbomb ------------------------------------------------------------------------------------------

@@ -205,10 +205,16 @@ The settings are saved in `BepInEx\config\solostone.plugin.cfg` in the copy.
 
 ## Game language
 
-The game starts in English, or in a language your copy has if it has no English files. With Simplified Chinese
-(zhCN), the Change Profile and Report Issue buttons, save picker, save creation, Sandbox, Pace, NPC Difficulty
-and issue report screens use Chinese. This also covers the SoloStone Options and Tracker Options panels and the
-Help popup with the Discord invite. Other menus and the card text described under "Known issues" may remain in English.
+The game starts in English, or in a language your copy has if it has no English files. SoloStone includes UI
+translations for all 14 Hearthstone client languages (English, German, Spanish (Spain and Latin America), French,
+Italian, Japanese, Korean, Polish, Portuguese, Russian, Thai, Simplified Chinese, and Traditional Chinese), covering
+the Change Profile and Report Bug buttons, save picker, save creation, Sandbox, Pace, NPC Difficulty, issue report,
+About and Credits screens, the SoloStone Options and Tracker Options panels, and the lines of the Deck Tracker,
+Opponent Tracker and Mulligan Guide. Other menus and the card text described under "Known issues" may remain in
+English. Fixes and improvements to the translations in `data/ui-strings/` are welcome.
+
+In every language, both trackers show card and class names, and the Attack Counter its label, as the game writes them.
+A card the game has no name for keeps its English one.
 
 To switch, open **Options**, then **SoloStone Options**, and press **Language: <name>**. It offers the next language
 your copy has files for; with only one, pressing it explains how to add another. The change applies the next time you
@@ -366,7 +372,7 @@ or your organization manages the computer, ask the administrator for help.
 - **Antivirus:** a loader file in the copy (`winhttp.dll`) can trigger false alarms in some antivirus programs.
   Do not switch your antivirus off. If it flags the file, check the installer as in "Optional: check your download" and
   report it to your antivirus vendor as a false positive. If you are not comfortable, do not install.
-- Steam Deck is not supported yet. For Linux, see [LINUX.md](LINUX.md). See "Game language" for language support.
+- For Steam Deck, see [STEAMDECK.md](STEAMDECK.md). For desktop Linux, see [LINUX.md](LINUX.md). See "Game language" for language support.
 
 Problems or questions: see [CONTRIBUTING.md](../.github/CONTRIBUTING.md). Logs in `%LOCALAPPDATA%\SoloStone\reports` can include
 your Windows user name and folder paths; remove those before you post a log.

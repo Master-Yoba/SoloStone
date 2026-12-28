@@ -27,7 +27,7 @@ public static class NpcWorldRuntime
     public static LadderMatchmaker WildRanked { get; private set; }
     public static CasualMatchmaker WildCasual { get; private set; }
     private static Func<string, LocalDeck> classicResolver;
-    private static Func<IReadOnlyList<PopulationDeck>> classicPopulation;
+    private static IReadOnlyList<PopulationDeck> classicOpponents;
     private static Func<string, LocalDeck> wildResolver;
     private static Func<string, LocalDeck> deckResolver;
     private static bool clientSeams;
@@ -111,11 +111,10 @@ public static class NpcWorldRuntime
         var ranked = new LadderMatchmaker(world);
         var casualLibrary = new NpcDeckLibrary(library.Schema, library.LibraryVersion, library.ActiveMeta, library.Decks.Where(d => d.Admission == "casual"));
         var casual = new CasualMatchmaker(world, new CasualDeckCatalog(casualLibrary, null), ranked.Legend);
-        var population = GoldenData.Copy(library.Decks.Select(d => new PopulationDeck(d.Id, LocalDecks.HeroClass(d.Hero), d.ExpandedCardIds()))
-            .Concat(LocalDecks.ClassicStarters.Select(d => new PopulationDeck(d.Id, LocalDecks.HeroClass(d.Hero), d.CardIds))));
+        classicOpponents = GoldenData.Copy(library.Decks.Select(d =>
+            new PopulationDeck(d.Id, LocalDecks.HeroClass(d.Hero), d.ExpandedCardIds())));
         ClassicRanked = ranked;
         ClassicCasual = casual;
-        classicPopulation = () => population;
         // Drafts allow repeated cards. Keep them out of constructed validation, ladder, Casual and inference.
         ClassicArena = null;
         if (arenaClassic != null) {
@@ -149,12 +148,64 @@ public static class NpcWorldRuntime
         }
         var classes = library.Admitted.Select(d => d.Class).Distinct().OrderBy(c => c, StringComparer.Ordinal).ToArray();
         if (classes.Length < 2) throw new InvalidOperationException("Expected at least two Wild NPC classes.");
-        var identities = World.All.Select((npc, index) => {
+        var allWildHeroes = library.Decks.Select(d => d.Hero).Where(h => h != null).Distinct(StringComparer.Ordinal)
+            .OrderBy(h => h, StringComparer.Ordinal).ToArray();
+        var bandAdmitted = Enumerable.Range(0, 6).Select(b => library.ForBand((LadderBand)b).ToArray()).ToArray();
+        var bandCounts = Enumerable.Range(0, 6).Select(_ => new Dictionary<string, int>(StringComparer.Ordinal)).ToArray();
+        var bandSlots = new int[6];
+        var plans = World.All.Select((npc, index) => {
             var preferred = npc.FavoriteClasses.FirstOrDefault(classes.Contains) ?? classes[index % classes.Length];
             var second = classes[(Array.IndexOf(classes, preferred) + 1 + index % (classes.Length - 1)) % classes.Length];
-            var decks = library.Admitted.Where(d => d.Class == preferred || d.Class == second).Select(d => d.Id);
+            var band = NpcWorld.BandForRating(npc.HomeRating);
+            var rng = new NpcPopulationRandom(StableSeed.Derive(World.WorldSeed, WildDeckTag, Hash(npc.Id ?? "")));
+            int poolSize = band >= LadderBand.Diamond ? 2 + rng.Index(2) : 1 + rng.Index(3);
+            bandSlots[(int)band] += poolSize;
+            return (npc, preferred, second, band, rng, poolSize);
+        }).ToArray();
+        var bandCaps = bandSlots.Select(slots => Math.Max(1, (int)Math.Floor(NpcPopulationRules.ArchetypeCap * slots + 1e-9))).ToArray();
+        var identities = plans.Select(plan => {
+            var npc = plan.npc;
+            int b = (int)plan.band;
+            var classDecks = bandAdmitted[b].Where(d => d.Class == plan.preferred || d.Class == plan.second).ToArray();
+            if (classDecks.Length == 0)
+            {
+                var allClassDecks = library.Admitted.Where(d => d.Class == plan.preferred || d.Class == plan.second).ToArray();
+                int bestDist = allClassDecks.Min(d => Math.Min(Math.Abs((int)d.Tags.MinBand - b), Math.Abs((int)d.Tags.MaxBand - b)));
+                classDecks = allClassDecks.Where(d => Math.Min(Math.Abs((int)d.Tags.MinBand - b), Math.Abs((int)d.Tags.MaxBand - b)) == bestDist).ToArray();
+            }
+            var chosen = new List<NpcDeckEntry>(plan.poolSize);
+            for (int k = 0; k < plan.poolSize; k++)
+            {
+                var remaining = classDecks.Where(d => !chosen.Contains(d)).ToList();
+                if (remaining.Count == 0) break;
+                var underCap = remaining.Where(d => (bandCounts[b].TryGetValue(d.Id, out int c) ? c : 0) < bandCaps[b]).ToList();
+                var pool = underCap.Count != 0 ? underCap : remaining;
+                var weights = pool.Select(d => NpcPopulationRules.DeckWeight(npc.Taste, d)).ToArray();
+                var pick = pool[plan.rng.Weighted(weights)];
+                chosen.Add(pick);
+                bandCounts[b][pick.Id] = (bandCounts[b].TryGetValue(pick.Id, out int cur) ? cur : 0) + 1;
+            }
+            var decks = chosen.Select(d => d.Id).ToArray();
+            // Unlike Classic (intentionally base heroes), keep each NPC's Standard hero skins and, for skinned NPCs,
+            // fill Wild-only classes (including Casual catalog classes) with a deterministic curated skin.
+            var skins = npc.HeroSkins.ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal);
+            var powers = npc.HeroSkinPowers.ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal);
+            bool skinned = npc.HeroSkins.Values.Any(s => !string.IsNullOrEmpty(s));
+            var cosmetics = World.Catalogs.Cosmetics;
+            foreach (string hero in allWildHeroes)
+            {
+                if (skins.ContainsKey(hero)) continue;
+                IReadOnlyList<string> options;
+                if (!skinned || cosmetics?.HeroSkinsByHero == null
+                    || !cosmetics.HeroSkinsByHero.TryGetValue(hero, out options) || options == null || options.Count == 0) continue;
+                int skinSeed = StableSeed.Derive(World.WorldSeed, WildSkinTag, Hash(npc.Id ?? ""), Hash(hero));
+                string skin = options[StableSeed.Index(skinSeed, options.Count)];
+                skins[hero] = skin;
+                string power;
+                if (cosmetics.HeroSkinPowers != null && cosmetics.HeroSkinPowers.TryGetValue(skin, out power)) powers[skin] = power;
+            }
             return new NpcIdentity(npc.Id, npc.Version, npc.DisplayName, npc.Bio, npc.Notable, npc.HomeRating,
-                npc.PersonalityId, npc.Taste, new[] { preferred, second }, decks, null, null, npc.CardBack, npc.SkillId);
+                npc.PersonalityId, npc.Taste, new[] { plan.preferred, plan.second }, decks, skins, powers, npc.CardBack, npc.SkillId);
         }).ToArray();
         var original = World.Catalogs;
         var catalogs = new NpcWorldCatalogs(library, original.Skills, original.Personalities, identities.Where(n => n.Notable), original.Names, original.Cosmetics);
@@ -169,9 +220,16 @@ public static class NpcWorldRuntime
         wildResolver = library.LocalDeckResolver(NameForDeck, true, IsReferencedDeck);
     }
 
+    private const long WildSkinTag = 0x57444c53;    // "WDLS"
+    private const long WildDeckTag = 0x57444c44;    // "WDLD"
+    private static int Hash(string text)
+    {
+        unchecked { uint h = 2166136261; foreach (char c in text) h = (h ^ c) * 16777619; return (int)h; }
+    }
+
     private static void ClearClassic()
     {
-        ClassicRanked = null; ClassicCasual = null; classicResolver = null; classicPopulation = null; ClassicArena = null;
+        ClassicRanked = null; ClassicCasual = null; classicResolver = null; classicOpponents = null; ClassicArena = null;
         WildRanked = null; WildCasual = null; wildResolver = null;
         NpcWorldHooks.ClassicPopulation = null;
     }
@@ -314,7 +372,15 @@ public static class NpcWorldRuntime
     public static void Begin(NpcEncounter encounter)
     {
         if (encounter == null) throw new ArgumentNullException(nameof(encounter));
-        NpcWorldHooks.ClassicPopulation = encounter.Deck?.IsClassic == true ? classicPopulation : null;
+        // Starter lists are chosen after world installation. Snapshot them at match start.
+        // Both inference and card frequencies cache by provider identity.
+        NpcWorldHooks.ClassicPopulation = null;
+        if (encounter.Deck?.IsClassic == true && classicOpponents != null)
+        {
+            var population = GoldenData.Copy(classicOpponents.Concat(LocalDecks.ClassicStarters.Select(d =>
+                new PopulationDeck(d.Id, LocalDecks.HeroClass(d.Hero), d.CardIds))));
+            NpcWorldHooks.ClassicPopulation = () => population;
+        }
         bool inferred = InferredReplyPrior?.Invoke() == true;
         // Broken inference lists must not refuse the match: it runs the shipping prior, and NPC_REPLY_PRIOR says so.
         try { if (InferredReplyPrior != null) DeckInference.NewMatch(inferred); }

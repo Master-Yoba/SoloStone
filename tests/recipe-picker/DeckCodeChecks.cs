@@ -211,8 +211,8 @@ internal static class DeckCodeChecks
         Check(Plan(Mage, Main((neutral[0], 2)), name: null).Name == "New deck" && Plan(Mage, Main((neutral[0], 2)), name: "   ").Name == "New deck"
             && Plan(Mage, Main((neutral[0], 2)), name: "​").Name == "New deck", "no usable name falls back to the usual one");
 
-        var wild = NativeDeckCodeImport.Plan(Mage, "Wild", null, Main((neutral[0], 2), ("BOT_914", 2)), null, wild: true);
-        Check(wild.Cards.Count == 2 && wild.Unusable == 2, "a Wild code keeps Standard cards and drops unadmitted BOT_914");
+        var wild = NativeDeckCodeImport.Plan(Mage, "Wild", null, Main((neutral[0], 2), ("BE_009", 2)), null, wild: true);
+        Check(wild.Cards.Count == 2 && wild.Unusable == 2, "a Wild code keeps Standard cards and drops unadmitted BE_009");
 
         const string druid = "HERO_06", treant = "MEND_046t";
         Check(!Cards.FromId(treant).Collectible && LocalDecks.IsLegalWildCard(treant)
@@ -304,6 +304,26 @@ internal static class DeckCodeChecks
             Check(invalidBoard.SideboardCardsDropped == 1 && invalidBoard.Sideboards.Count == 0,
                 "Classic printing cannot enter a Wild sideboard");
 
+            if (LocalDecks.IsAdmittedWildCard("ETC_080") && LocalDecks.IsAdmittedWildCard("TOY_330"))
+            {
+                var wildEtcZilliax = NativeDeckCodeImport.Plan(Mage, "Wild ETC Zilliax", null,
+                    Main(("ETC_080", 1), ("TOY_330", 1), (neutral[0], 2)),
+                    new[] {
+                        ("ETC_080", "CS2_029", 1), ("ETC_080", "CS2_032", 1), ("ETC_080", "EX1_012", 1),
+                        ("ETC_080", "CS2_029", 1), ("ETC_080", "CS2_012", 1),
+                        ("TOY_330", "TOY_330t98", 1), ("TOY_330", "TOY_330t99", 1), ("TOY_330", "TOY_330t11", 1),
+                        ("TOY_330", "TOY_330t97", 1)
+                    }, wild: true);
+                Check(wildEtcZilliax.IsWild && wildEtcZilliax.Cards.Contains("ETC_080") && wildEtcZilliax.Cards.Contains("TOY_330")
+                    && wildEtcZilliax.Sideboards.Count == 2
+                    && wildEtcZilliax.Sideboards.Single(b => b.Source == "ETC_080").Cards.SequenceEqual(new[] { "CS2_029", "CS2_032", "EX1_012" })
+                    && wildEtcZilliax.Sideboards.Single(b => b.Source == "TOY_330").Cards.SequenceEqual(new[] { "TOY_330t98", "TOY_330t99", "TOY_330t11" })
+                    && wildEtcZilliax.SideboardCardsDropped == 3,
+                    "Wild deck code imports ETC band and non-collectible Zilliax modules while dropping duplicate/off-class/extra picks");
+                var savedWildBoards = profile.CreateDraftFromCode(wildEtcZilliax.Name, Mage, wildEtcZilliax.Cards, wildEtcZilliax.Sideboards, LocalProfile.WildFormat);
+                Check(savedWildBoards.Sideboards.Count == 2, "Wild ETC + Zilliax sideboards save through CreateDraftFromCode");
+            }
+
             var legacy = new[] { "CS2_171", "CS2_173", "EX1_116", "EX1_016", "EX1_298" };
             foreach (var (hero, spell) in new[] { (Mage, "CS2_029"), ("HERO_04", "CS2_093"), ("HERO_09", "CS1_112"), (Warrior, "EX1_407") })
             {
@@ -312,6 +332,45 @@ internal static class DeckCodeChecks
                 var imported = profile.CreateDraftFromCode(plan.Name, hero, plan.Cards, plan.Sideboards, LocalProfile.WildFormat);
                 Check(plan.Dropped == 0 && imported.Cards.SequenceEqual(expected) && imported.Format == LocalProfile.WildFormat,
                     "Wild imports named Legacy neutrals and class cards for " + hero);
+            }
+
+            // Tourist Wild deck codes and Death Knight Tourist rune support (NativeDeckRunes).
+            if (LocalDecks.IsAdmittedWildCard("VAC_424"))
+            {
+                using (LocalDecks.WithTestAdmittedWildCards("VAC_558", "VAC_426", "VAC_436", "VAC_513", "WORK_070"))
+                {
+                    string touristPath = Path.Combine(root, "tourist-profile.xml");
+                    var touristPlan = NativeDeckCodeImport.Plan(Mage, "Raylla Wild", null,
+                        Main(("VAC_424", 1), ("VAC_558", 1), ("WORK_063", 1), ("VAC_503", 1), (neutral[0], 2)), null, wild: true);
+                    Check(touristPlan.IsWild && touristPlan.OverLimit == 1 && touristPlan.WrongClass == 1
+                        && touristPlan.Cards.SequenceEqual(new[] { "VAC_424", "VAC_558", neutral[0], neutral[0] }),
+                        "Wild Tourist import keeps first legal Tourist + visited-class 1905 card, drops 2nd Mage Tourist as OverLimit and Warlock Tourist as WrongClass");
+                    using (var touristProfile = new LocalProfile(touristPath))
+                    {
+                        var savedTourist = touristProfile.CreateDraftFromCode(touristPlan.Name, touristPlan.Hero, touristPlan.Cards, touristPlan.Sideboards, LocalProfile.WildFormat);
+                        Check(savedTourist.Cards.Contains("VAC_424") && savedTourist.Cards.Contains("VAC_558") && savedTourist.Format == LocalProfile.WildFormat,
+                            "imported Wild Tourist deck with visited-class 1905 card commits cleanly");
+                    }
+
+                    // Without the Tourist, the admitted visited-class 1905 card is dropped as WrongClass.
+                    var noTouristPlan = NativeDeckCodeImport.Plan(Mage, "No Tourist", null,
+                        Main(("VAC_558", 1), (neutral[0], 2)), null, wild: true);
+                    Check(noTouristPlan.WrongClass == 1 && !noTouristPlan.Cards.Contains("VAC_558"),
+                        "admitted visited-class 1905 card without Tourist is dropped as WrongClass");
+
+                    // Warlock + Summoner Darkmarrow DK rune import (3-rune fits; 4-rune overflows as OverLimit).
+                    var darkmarrowFit = NativeDeckCodeImport.Plan("HERO_07", "Darkmarrow Runes", null,
+                        Main(("VAC_503", 1), ("VAC_426", 1), ("VAC_436", 1), ("WORK_070", 1)), null, wild: true);
+                    Check(darkmarrowFit.Cards.SequenceEqual(new[] { "VAC_503", "VAC_426", "VAC_436" }) && darkmarrowFit.OverLimit == 1,
+                        "Warlock + Darkmarrow import keeps valid 3-rune DK 1905 cards and drops overflowing rune card as OverLimit");
+                    Check(NativeDeckRunes.HasRunes("HERO_07", new[] { "VAC_503" })
+                        && !NativeDeckRunes.HasRunes("HERO_07", new[] { neutral[0] }),
+                        "Warlock gains Death Knight rune slots only with Summoner Darkmarrow");
+                    var dkOrder = NativeDeckRunes.Order("HERO_07", new[] { "VAC_503", "VAC_426", "VAC_436" });
+                    Check(dkOrder.SequenceEqual(new[] { RuneType.RT_BLOOD, RuneType.RT_FROST, RuneType.RT_UNHOLY })
+                        && NativeDeckRunes.Compatible("HERO_07", new[] { "VAC_503", "VAC_426", "VAC_436" }, dkOrder),
+                        "NativeDeckRunes computes and validates 3-rune order for Warlock + Darkmarrow");
+                }
             }
 
             // Over the copy limit across printings: refused whole.

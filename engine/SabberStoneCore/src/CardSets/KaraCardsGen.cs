@@ -17,6 +17,7 @@ using SabberStoneCore.CardSets.Client.Sets;
 using SabberStoneCore.Auras;
 using SabberStoneCore.Enchants;
 using SabberStoneCore.Conditions;
+using SabberStoneCore.EffectSystem;
 using SabberStoneCore.Enums;
 using SabberStoneCore.Model;
 using SabberStoneCore.Model.Entities;
@@ -353,9 +354,12 @@ namespace SabberStoneCore.CardSets
 			// --------------------------------------------------------
 			cards.Add("KAR_069", new CardDef(new Power
 			{
-				PowerTask = ComplexTask.Create(
-					new RandomCardTask(EntityType.OP_HERO),
-					new AddStackTo(EntityType.HAND))
+				PowerTask = EffectContext.Task(ctx =>
+				{
+					var chosen = ctx.PickRandomCard(Client.Sets.CoreCostPools.OtherClassCard(), recipeDbfId: Client.Core2026.Swashburglar.DbfId);
+					if (chosen != null) ctx.AddToHand(chosen.Id);
+					return TaskState.COMPLETE;
+				})
 			}));
 
 			// ----------------------------------------- MINION - ROGUE
@@ -500,7 +504,7 @@ namespace SabberStoneCore.CardSets
 				{
 					TriggerActivation = TriggerActivation.HAND,
 					TriggerSource = TriggerSource.SELF,
-					SingleTask = new SummonTask("KAR_205")
+					SingleTask = new CustomTask((g, c, s, t, stack) => new SummonTask(card: ((IPlayable)s).Card).Process(g, c, s, t, stack))
 				}
 			}));
 
@@ -692,7 +696,7 @@ namespace SabberStoneCore.CardSets
 			// --------------------------------------------------------
 			cards.Add("KAR_036", new CardDef(new Power
 			{
-				Trigger = new Trigger(TriggerType.CAST_SPELL)
+				Trigger = new Trigger(TriggerType.AFTER_CAST)
 				{
 					TriggerSource = TriggerSource.FRIENDLY,
 					SingleTask = new AddEnchantmentTask("KAR_036e", EntityType.SOURCE)
@@ -846,17 +850,17 @@ namespace SabberStoneCore.CardSets
 			// GameTag:
 			// - ELITE = 1
 			// --------------------------------------------------------
-			cards.Add("KAR_096", new CardDef(new Power
+			cards.Add("KAR_096", new CardDef
 			{
-				Trigger = new Trigger(TriggerType.GAME_START)
+				Configure = card =>
 				{
-					TriggerActivation = TriggerActivation.DECK,
-					RemoveAfterTriggered = true,
-					SingleTask = ComplexTask.Create(
+					var addLegendaries = ComplexTask.Create(
 						new RandomMinionTask(GameTag.RARITY, (int)Rarity.LEGENDARY, 5, RelaSign.EQ, true, true),
-						new AddStackTo(EntityType.DECK))
+						new AddStackTo(EntityType.DECK));
+					StartOfGameRules.Declare(card, source =>
+						source.Game.TaskQueue.Enqueue(addLegendaries, source.Controller, source, null));
 				}
-			}));
+			});
 
 			// --------------------------------------- MINION - NEUTRAL
 			// [KAR_097] Medivh, the Guardian - COST:8 [ATK:7/HP:7]

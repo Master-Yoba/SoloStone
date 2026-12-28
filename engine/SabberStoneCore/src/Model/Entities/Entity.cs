@@ -268,14 +268,18 @@ namespace SabberStoneCore.Model.Entities
                 int previousMinionLimit = megaMinion == null ? 1 : Actions.CombatRules.AttackLimit(megaMinion);
                 int previousAttackLimit = windfuryHero?.AttackLimit ?? 1;
                 // Freeze identity before any hidden-to-public ZONE tag, including direct zone edits.
-                if (_history && t == GameTag.ZONE && this is IPlayable playable
+                bool recordHistory = _history && Game.PowerHistory != null && Game.PowerHistory.Enabled;
+                // Packet-free forks still track public hand observations (PowerHistory.Add does it for recorded ones).
+                bool observeOnly = _history && Game.PowerHistory != null && !Game.PowerHistory.Enabled;
+                if (observeOnly && t == GameTag.ZONE) Game.PowerHistory.ObserveZoneChange(Id, value);
+                if (recordHistory && t == GameTag.ZONE && this is IPlayable playable
                     && (this[t] == (int)Enums.Zone.DECK || this[t] == (int)Enums.Zone.HAND)
                     && (value == (int)Enums.Zone.PLAY || value == (int)Enums.Zone.GRAVEYARD || value == (int)Enums.Zone.REMOVEDFROMGAME)
                     && !(value == (int)Enums.Zone.PLAY && Card.IsSecret && this[GameTag.QUEST] != 1))
                     Game.PowerHistory.Add(PowerHistoryBuilder.ShowEntity(playable));
 				if (_logging)
 					Game.Log(LogLevel.DEBUG, BlockType.TRIGGER, "Entity", !Game.Logging? "":$"{this} set data {t} to {value}");
-				if (_history && ((int)t < 1000 || t == GameTag.TAG_SCRIPT_DATA_NUM_3 || t == GameTag.TAG_SCRIPT_DATA_NUM_4
+				if (recordHistory && ((int)t < 1000 || t == GameTag.TAG_SCRIPT_DATA_NUM_3 || t == GameTag.TAG_SCRIPT_DATA_NUM_4
                     || t == GameTag.TAG_SCRIPT_DATA_NUM_6 || t == Actions.TemporaryRules.Temporary || t == GameTag.DORMANT || t == GameTag.DORMANT_VISUAL || t == GameTag.DORMANT_AWAKENED_THIS_TURN || t == GameTag.REBORN || t == GameTag.HAS_BEEN_REBORN || t == GameTag.SPELLBURST
                     || t == GameTag.REWIND || t == GameTag.USED_REWIND || t == Actions.CombatRules.Tag4128
                     || t == Actions.BonusEffects.Keyword1 || t == Actions.BonusEffects.Keyword2
@@ -284,6 +288,10 @@ namespace SabberStoneCore.Model.Entities
                     || t == GameTag.ALTERNATE_MOUSE_OVER_CARD || t == GameTag.ENCHANTMENT_BANNER_TEXT
                     || (int)t == 4239 || (int)t == 4240
                     || t == GameTag.PREPARED || t == GameTag.IS_USING_PREPARE_OPTION || t == GameTag.PREPARE_REVEALED
+                    || t == Actions.StarshipRules.StarshipTag || t == Actions.StarshipRules.LaunchpadTag
+                    || t == Actions.StarshipRules.LaunchpadAbilityTag || t == Actions.StarshipRules.LaunchCostDiscountTag
+                    || t == Actions.StarshipRules.LaunchTriggerTag || t == Actions.StarshipRules.IsRelaunchedTag
+                    || t == Actions.StarshipRules.HideHealthNumberTag
                     || ((t == GameTag.QUEST_REWARD_DATABASE_ID || t == GameTag.REPEATABLE)
                         && this is Spell && QuestDefinition.TryGet(Card.AssetId, out _))))
 					if (value + (AuraEffects?[t] ?? 0) != this[t])
@@ -292,7 +300,7 @@ namespace SabberStoneCore.Model.Entities
                             this is Weapon && t == GameTag.ATK ? value + (AuraEffects?.ATK ?? 0) : value));
 
 				_data[t] = value;
-                if (_history && t == GameTag.REVEALED && value != 0 && this is IPlayable revealedHand)
+                if ((recordHistory || observeOnly) && t == GameTag.REVEALED && value != 0 && this is IPlayable revealedHand)
                     Game.PowerHistory.RememberRevealedHand(revealedHand);
                 windfuryHero?.UpdateAttackReadinessAfterAttackLimitChange(previousAttackLimit);
                 if (megaMinion != null && megaMinion.NumAttacksThisTurn > 0 && previousMinionLimit != Actions.CombatRules.AttackLimit(megaMinion))
@@ -343,9 +351,9 @@ namespace SabberStoneCore.Model.Entities
 			IDictionary<GameTag, int> tags = null,
 			in IZone zone = null, in int id = -1, in int zonePos = -1,
 			in IEntity creator = null, int rebornFrom = 0)
-		    => Create(controller, Loader.ClassicMatchCatalog.Resolve(controller.Game, card), tags, zone, id, zonePos, creator, rebornFrom);
+		    => Create(controller, controller.Game.MatchCard(card), tags, zone, id, zonePos, creator, rebornFrom);
 
-        private static IPlayable Create(in Controller controller, in Card card, IDictionary<GameTag, int> tags,
+        private static IPlayable Create(in Controller controller, Card card, IDictionary<GameTag, int> tags,
             in IZone zone, in int id, in int zonePos, in IEntity creator, int rebornFrom)
         {
             Game game = controller.Game;
@@ -353,6 +361,12 @@ namespace SabberStoneCore.Model.Entities
                 ? previous.ChooseOnePlayables : null;
 
 			tags = tags ?? new EntityData();
+			if (game.TryRunScriptDataNum1(controller, card.Id, out int scriptDataNum1)
+				&& !tags.ContainsKey(GameTag.TAG_SCRIPT_DATA_NUM_1))
+			{
+				tags[GameTag.TAG_SCRIPT_DATA_NUM_1] = scriptDataNum1;
+			}
+            if (Actions.TitansAnomalyRules.Golden(controller.Game, card)) tags[GameTag.PREMIUM] = 1;
 			//tags[GameTag.CARD_ID] = card.AssetId;
 
 			//if (creator != null)
@@ -366,8 +380,7 @@ namespace SabberStoneCore.Model.Entities
 					break;
 
 				case CardType.MINION:
-					Card minionDefinition = game.CardForHistoricalReplay(card);
-					result = new Minion(in controller, in minionDefinition, in tags, in id);
+					result = new Minion(in controller, in card, in tags, in id);
 					break;
 
 				case CardType.SPELL:
@@ -446,6 +459,12 @@ namespace SabberStoneCore.Model.Entities
 				else
 				{
 					var full = PowerHistoryBuilder.FullEntity(result);
+					if (result is Hero hero && tags.ContainsKey(GameTag.HEALTH) && hero[GameTag.ZONE] == (int)Enums.Zone.PLAY)
+					{
+						// A hero installed directly in play carries maximum Health alongside its starting damage.
+						full.Entity.Tags[GameTag.HEALTH] = hero.BaseHealth;
+						full.HealthIsMaximum = true;
+					}
 					full.RebornFrom = rebornFrom;
 					controller.Game.PowerHistory.Add(full);
 				}
@@ -470,9 +489,8 @@ namespace SabberStoneCore.Model.Entities
 			if (result.ChooseOne || EitherSideRules.Supports(result.Card))
 			{
                 var setaside = controller.SetasideZone;
-                bool legacyLoti = game.LegacyTwoBranchReplay && card.Id == "TRL_343";
-                result.ChooseOnePlayables = id < 0 || legacyLoti
-                    ? ChooseOneOptions.Create(controller, result, true, legacyLoti) :
+                result.ChooseOnePlayables = id < 0
+                    ? ChooseOneOptions.Create(controller, result, true, false) :
                     ChooseOneOptions.Resolve(result.Card).Select(option =>
                         currentOptions?.FirstOrDefault(p => p?.Card.Id == option.Id) ?? setaside
                             .LastOrDefault(p => p[GameTag.PARENT_CARD] == result.Id && p.Card.Id == option.Id)).ToArray();

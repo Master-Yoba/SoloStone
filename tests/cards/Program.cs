@@ -169,7 +169,7 @@ Scenario("random transform branches", () => {
 Scenario("delayed end-turn generation", () => {
     var game = Fixture(CardClass.MAGE); int before = game.Player1.HandZone.Count; Play(game, "EX1_572");
     Check(game.Process(EndTurnTask.Any(game.Player1)), "Ysera end turn rejected");
-    Check(game.Player1.HandZone.Count == before + 1 && game.Player1.HandZone.Any(card => card.Card.Id.StartsWith("DREAM_", StringComparison.Ordinal)), "Ysera did not generate Dream card");
+    Check(game.Player1.HandZone.Count == before + 2 && game.Player1.HandZone.Count(card => card.Card.Id.StartsWith("DREAM_", StringComparison.Ordinal)) == 2, "Ysera did not generate two Dream cards");
 });
 
 Scenario("random missiles exact damage", () => {
@@ -247,7 +247,7 @@ Scenario("target legality", () => {
     var tauntGame = Fixture(CardClass.MAGE); var plain = tauntGame.Player2.BoardZone.First();
     var taunt = (Minion)Entity.FromCard(tauntGame.Player2, Cards.FromId("CS2_121"), zone: tauntGame.Player2.BoardZone);
     var knight = Entity.FromCard(tauntGame.Player1, Cards.FromId("EX1_002"), zone: tauntGame.Player1.HandZone);
-    var knightTargets = tauntGame.Player1.Options().Where(task => task.Source?.Id == knight.Id).Select(task => task.Target?.Id ?? 0).ToHashSet();
+    var knightTargets = tauntGame.Player1.Options().Where(task => task is PlayCardTask && task.Source?.Id == knight.Id).Select(task => task.Target?.Id ?? 0).ToHashSet();
     Check(knightTargets.SetEquals(new[] { taunt.Id }) && !knightTargets.Contains(plain.Id), "Black Knight taunt requirement");
 
     var raceGame = Fixture(CardClass.MAGE); var murloc = raceGame.Player2.BoardZone.First(minion => minion.Card.Id == "CS2_168");

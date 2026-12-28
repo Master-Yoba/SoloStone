@@ -113,6 +113,16 @@ internal static class PluginSourcePins
         var bridge = ReleaseSource(File.ReadAllText(Path.Combine(root, "plugin/ClientBridge.cs")));
         if (!bridge.Contains("NativeCreationPortrait.Install(harmony, log)"))
             failures.Add("Creation portrait hook is not installed by ClientBridge");
+        if (!bridge.Contains("NativeChoiceHistoryTile.Install(harmony, log)"))
+            failures.Add("Choose One history tile hook is not installed by ClientBridge");
+        if (!File.ReadAllText(Path.Combine(root, "plugin/NativeChoiceHistoryTile.cs")).Contains("harmony.Patch(load, postfix: new HarmonyMethod(typeof(NativeChoiceHistoryTile), nameof(RestoreOptionPortrait)))"))
+            failures.Add("Choose One history tile hook no longer puts the option's art back for the hover preview");
+        if (!File.ReadAllText(Path.Combine(root, "plugin/NativeChoiceHistoryTile.cs")).Contains("harmony.Patch(load, prefix: new HarmonyMethod(typeof(NativeChoiceHistoryTile), nameof(UsePlayedCardTile)))"))
+            failures.Add("Choose One history tile hook no longer gives a card that changed form its own tile");
+        if (!bridge.Contains("NativeChooseOneLayout.Install(harmony, log)"))
+            failures.Add("Choose One layout hook is not installed by ClientBridge");
+        if (!File.ReadAllText(Path.Combine(root, "plugin/NativeChooseOneLayout.cs")).Contains("finalizer: new HarmonyMethod(typeof(NativeChooseOneLayout), nameof(RestoreHandSlot))"))
+            failures.Add("Choose One layout hook no longer restores the card's hand slot");
         var presence = ReleaseSource(File.ReadAllText(Path.Combine(root, "plugin/NativeNpcPresence.cs")));
         if (!bridge.Contains("match.NativeHumanSorrySupported = NativeNpcPresence.HumanSorrySupported")
             || !presence.Contains("\"DetermineAvailableEmotes\"), nameof(SelectSorryEmote)")
@@ -136,13 +146,16 @@ internal static class PluginSourcePins
         if (!disconnectBody.Contains("private static bool SuppressIdleKick() => false;"))
             failures.Add("the idle-kick guard must stay trivial and off (InactivePlayerKicker.Update calls it every frame, #185 review)");
         DeckImportPins(root, failures);
+        ClientEnumManifestPins(root, failures);
         RunModePins(root, failures);
         WeaponDurabilityAndHandPositionPins(root, failures);
         CollectionUiPins(root, failures);
+        ModernLoanerPickerPins(root, failures);
         ArenaV02Pins(root, failures);
         FeatsDrawerPins(root, failures);
         FavoriteHeroPins(root, failures);
         CashInChestPins(root, failures);
+        ClientOptionPins(root, failures);
         string trackerSource = File.ReadAllText(Path.Combine(root, "plugin/NativeMatchTracker.cs"));
         if (!trackerSource.Contains("TrackerSizing.Size(defaultWidth, widthShare, TrackerSizing.MinWidthShare)")
             || !trackerSource.Contains("TrackerSizing.Size(defaultHeight, heightShare, TrackerSizing.MinHeightShare)")
@@ -154,6 +167,40 @@ internal static class PluginSourcePins
         if (failures.Count != 0) throw new Exception(string.Join("\n", failures));
         Console.WriteLine("PASS plugin source-text pins (achievement toast, reward UI, format lock, shop open, creation portrait, deck-code import, Dungeon Run, collection reprints, Arena v0.2, Feats drawer, favourite heroes)");
     }
+
+    // The client-free suites exercise the page policy. Pin the Unity entry points that invoke it.
+    // #779: the compiler bakes a bare Option.MEMBER in as a number, and the number differs between the client lines.
+    private static void ClientOptionPins(string root, List<string> failures)
+    {
+        foreach (string file in Directory.GetFiles(Path.Combine(root, "plugin"), "*.cs", SearchOption.AllDirectories))
+            foreach (Match baked in Regex.Matches(File.ReadAllText(file), @"(?<![\w.]|nameof\()Option\.[A-Z][A-Z0-9_]+\b"))
+                failures.Add(Path.GetFileName(file) + " bakes in the number of " + baked.Value + "; use ClientEnum.Named<Option>(nameof(" + baked.Value + "))");
+    }
+
+    private static void ModernLoanerPickerPins(string root, List<string> failures)
+    {
+        string picker = File.ReadAllText(Path.Combine(root, "plugin/NativeLoanerPicker.cs"));
+        string probe = File.ReadAllText(Path.Combine(root, "plugin/NativeUIProbe.cs"));
+        foreach (string required in new[] {
+            "if (ClientChecks.LoanerBindingsAvailable)", "NativeLoanerPicker.Initialize(logger)",
+            "ConfigureClassicLoaners(NativeLoanerPicker.Ready)",
+            "copy.CopyFrom(projected)", "copy.ID = projected.ID", "TryValidatePickerSelection(native, \"bind\")",
+            "TryValidatePickerSelection(native, \"play\")", "ValidateNative(CollectionManager.Get().GetDeck(id))" })
+            if (!probe.Contains(required, StringComparison.Ordinal)) failures.Add("starter picker wiring missing " + required);
+        foreach (string required in new[] {
+            "NativeUIProjection.StarterForSlot(slot)", "deck.TemplateSource = Assets.DeckTemplate.SourceType.LOANER",
+            "deck.MarkNetworkContentsLoaded()", "cards.Length != 30", "[\"DESCRIPTION\"] = source.Strategy",
+            "\"SetupDeckPages\"", "NativeUIProjection.FilterOrdinaryStarterDecks(", "DateTime.UtcNow.AddYears(50)",
+            "nameof(SuppressTimer)", "Required(timerIterator, \"MoveNext\")", "nameof(RetailTimerStep)",
+            "RemainingDeckTrialTime = \"∞\"", "\"ConfirmDeckSelection\"", "nameof(Confirm)",
+            // Pending class buttons must keep their original deck lookup across a format switch.
+            "loanerDecksField.SetValue(manager, new Dictionary<int, CollectionDeck>(decks))",
+            "loanerDecksField?.SetValue(manager, new Dictionary<int, CollectionDeck>())",
+            "nameof(SkipTrialHint)", "nameof(SelectionChanged)", "NativeUIProbe.ProjectClaimedStarter(copy)", "nameof(CollectionDecks)", "scene.ReloadMode()",
+            "SelectedStarter(display)?.Id != starter.Id", "profile.ClaimStarter(starter.Id)", "AlertPopup.Response.CONFIRM", "nameof(NeverSend)" })
+            if (!picker.Contains(required, StringComparison.Ordinal)) failures.Add("native starter picker missing " + required);
+    }
+
     // Multiple favourite hero skins (#188): the seeded per-match draw and its seed-stream isolation, the multi-favourite
     // ledger, and the cache projection are client glue here, so pin the wiring the suites above cannot compile.
     private static void FavoriteHeroPins(string root, List<string> failures)
@@ -401,19 +448,21 @@ internal static class PluginSourcePins
             failures.Add("Solo Adventures must check the visible modes for rewards when the chooser opens and after dismissal");
         string guestPickerDestroyed = Body(runs, "private static void ForgetGuestPickerNavigation(");
         if (!runs.Contains("AccessTools.DeclaredMethod(typeof(GuestHeroPickerTrayDisplay), \"OnDestroy\")", StringComparison.Ordinal)
-            || !runs.Contains("postfix: new HarmonyMethod(typeof(NativeRunModes), nameof(ForgetGuestPickerNavigation))", StringComparison.Ordinal)
-            || !guestPickerDestroyed.Contains("GuestHeroPickerTrayDisplay.Get() == null", StringComparison.Ordinal)
+            || !runs.Contains("prefix: new HarmonyMethod(typeof(NativeRunModes), nameof(ForgetGuestPickerNavigation))", StringComparison.Ordinal)
+            || !guestPickerDestroyed.Contains("picker == null || ReferenceEquals(picker, __instance)", StringComparison.Ordinal)
+            || guestPickerDestroyed.Contains("Enabled", StringComparison.Ordinal)
             || !guestPickerDestroyed.Contains("Navigation.RemoveHandler(GuestHeroPickerTrayDisplay.OnNavigateBack);", StringComparison.Ordinal))
-            failures.Add("Solo Adventures must remove the guest picker's Back handler after its last instance is destroyed");
-        // #494: the run screen's Back can leave for the chooser without the client's navigation, which is the only thing
-        // that pops the display's Back handler off the navigation stack. A display destroyed that way strands a handler
-        // that answers false forever and blocks every Back under it, the chooser's Back button included.
+            failures.Add("Solo Adventures must remove the departing guest picker's Back handler, including when runs are disabled");
+        // #494: leaving the crawl directly can strand both the display and loadout callbacks above the book or chooser.
         string displayDestroyed = Body(runs, "private static void ForgetDisplayNavigation(");
         if (!runs.Contains("AccessTools.DeclaredMethod(typeof(AdventureDungeonCrawlDisplay), \"OnDestroy\")", StringComparison.Ordinal)
-            || !runs.Contains("postfix: new HarmonyMethod(typeof(NativeRunModes), nameof(ForgetDisplayNavigation))", StringComparison.Ordinal)
-            || !displayDestroyed.Contains("AdventureDungeonCrawlDisplay.Get() == null", StringComparison.Ordinal)
+            || !runs.Contains("prefix: new HarmonyMethod(typeof(NativeRunModes), nameof(ForgetDisplayNavigation))", StringComparison.Ordinal)
+            || !runs.Contains("AccessTools.DeclaredMethod(typeof(AdventureDungeonCrawlDisplay), \"OnNavigateBackFromCurrentLoadoutState\")", StringComparison.Ordinal)
+            || displayDestroyed.Contains("Enabled", StringComparison.Ordinal)
+            || displayDestroyed.Contains("AdventureDungeonCrawlDisplay.Get()", StringComparison.Ordinal)
+            || !displayDestroyed.Contains("Navigation.RemoveHandler(LoadoutBackHandler);", StringComparison.Ordinal)
             || !displayDestroyed.Contains("Navigation.RemoveHandler(AdventureDungeonCrawlDisplay.OnNavigateBack);", StringComparison.Ordinal))
-            failures.Add("Solo Adventures must remove the run screen's Back handler after its last display is destroyed (#494)");
+            failures.Add("Solo Adventures must remove both crawl Back handlers before display destruction (#494)");
         string present = Body(runs, "private static void PresentWaitingRunRewards(");
         string write = Body(runs, "internal static void Write(");
         if (!present.Contains("!NativeUIProbe.SceneSettled", StringComparison.Ordinal)
@@ -704,5 +753,27 @@ internal static class PluginSourcePins
             "NativeWeaponDurabilityGate.ApplicationFocus(focused);" })
             if (!probe.Contains(required, StringComparison.Ordinal))
                 failures.Add("OfflineProbe lost weapon durability gate focus forwarding: " + required);
+    }
+
+    // #852: V rows pin baked client enum values so a shifted client enum fails V1 and native-bindings instead of silently drifting.
+    private static void ClientEnumManifestPins(string root, List<string> failures)
+    {
+        var rows = File.ReadAllLines(Path.Combine(root, "plugin/client-bindings.txt"))
+            .Where(line => line.StartsWith("V\t", StringComparison.Ordinal)).ToArray();
+        if (rows.Length == 0) { failures.Add("client-bindings.txt has no V rows pinning client enum values"); return; }
+        var pinnedTypes = new HashSet<string>(StringComparer.Ordinal);
+        foreach (string row in rows)
+        {
+            string[] parts = row.Split('\t');
+            if (parts.Length != 5 || parts[1].Length == 0 || parts[2].Length == 0 || parts[3].Length == 0
+                || !(long.TryParse(parts[4], System.Globalization.NumberStyles.AllowLeadingSign, System.Globalization.CultureInfo.InvariantCulture, out _)
+                    || ulong.TryParse(parts[4], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out _)))
+                failures.Add("client-bindings.txt has a malformed V row: " + row);
+            else pinnedTypes.Add(parts[2]);
+        }
+        foreach (string requiredType in new[] { "Box+ButtonType", "Box+State", "SceneMgr+Mode", "GameEntityOption",
+            "CollectionUtils+ViewMode", "EmoteType", "CollectionDeck+ChangeSource", "DeckRule+RuleType", "UIEventType" })
+            if (!pinnedTypes.Contains(requiredType))
+                failures.Add("client-bindings.txt is missing V rows for fragile client enum: " + requiredType);
     }
 }

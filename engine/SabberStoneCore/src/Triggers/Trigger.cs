@@ -397,6 +397,9 @@ namespace SabberStoneCore.Triggers
 			if (_removed || _owner is Minion dormant && dormant.IsDormant)
 				return;
 
+            if (_isSecret && (Actions.SecretRules.Firing(_owner) || Actions.SecretRules.Suppressed(Game)))
+                return;
+
 			if (_sequenceType == SequenceType.None)
 				Validate(source);
 
@@ -683,12 +686,16 @@ namespace SabberStoneCore.Triggers
 		    game.TaskQueue.ClearCurrentEvent();
 	    }
 
+        private static readonly HashSet<int> CounteredPlaySurvivorAssets = new HashSet<int>();
+        internal static void SurviveCounteredPlay(Card card) { if (card != null) CounteredPlaySurvivorAssets.Add(card.AssetId); }
+
 	    public static void InvalidateAll(Game game)
 	    {
 			game.Triggers.ForEach(p => {
-                // Committed plays still notify an explicitly opted-in, attached modern Dormant helper.
-                if (!(p.DormantHelperAfterCounteredPlay && p._triggerType == TriggerType.AFTER_PLAY_CARD &&
-                    p._owner is Enchantment e && Actions.DormantRules.IsHelper(e))) p.Validated = false;
+                // Committed plays still notify explicitly opted-in modern Dormant helpers and registered marks.
+                if (!(p._triggerType == TriggerType.AFTER_PLAY_CARD && p._owner is Enchantment e
+                    && (p.DormantHelperAfterCounteredPlay && Actions.DormantRules.IsHelper(e)
+                        || CounteredPlaySurvivorAssets.Contains(e.Card.AssetId)))) p.Validated = false;
             });
 			if (game.TaskQueue.IsEmpty) return;
 			game.TaskQueue.ClearCurrentEvent();
@@ -696,7 +703,7 @@ namespace SabberStoneCore.Triggers
 
 	    private void Validate(IEntity source)
 	    {
-		    if (_isSecret && _owner.IsExhausted && _triggerType != TriggerType.TURN_START)
+		    if (_isSecret && (_owner.IsExhausted && _triggerType != TriggerType.TURN_START || Actions.SecretRules.Firing(_owner) || Actions.SecretRules.Suppressed(Game)))
 			    return;
 
 		    switch (TriggerSource)
@@ -721,7 +728,7 @@ namespace SabberStoneCore.Triggers
 				    break;
 			    case TriggerSource.MINIONS_EXCEPT_SELF:
 				    if (!(source is Minion) || source.Controller != _owner.Controller || source.Id == _sourceId ||
-				        source.Zone.Type != Zone.PLAY) return;
+				        source.Zone?.Type != Zone.PLAY) return;
 					break;
 				case TriggerSource.ALL_MINIONS_EXCEPT_SELF:
 					if (!(source is Minion) || source == _owner) return;
@@ -736,10 +743,10 @@ namespace SabberStoneCore.Triggers
 				    if (!(_owner is Enchantment e) || e.Target.Id != source.Id) return;
 				    break;
 				case TriggerSource.WEAPON:
-					if (!(source is Weapon w) || w.Controller != source.Controller) return;
+					if (!(source is Weapon w) || w.Controller != _owner.Controller) return;
 					break;
 				case TriggerSource.HERO_POWER:
-					if (!(source is HeroPower hp) || hp.Controller != source.Controller) return;
+					if (!(source is HeroPower hp) || hp.Controller != _owner.Controller) return;
 					break;
 				case TriggerSource.FRIENDLY_SPELL_CASTED_ON_THE_OWNER:
 					if (!(source is Spell) || source.Controller != _owner.Controller || Game.CurrentEventData?.EventTarget != _owner) return;

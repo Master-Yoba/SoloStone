@@ -194,10 +194,11 @@ internal static class NativeUIProjection
         if (!active || setId == 0 || LocalCardCatalog.IsUnreleasedMetaSet(setId) || !engineCardSets.Value.Contains(setId)) return null;
         return !(setId == NativeEventSet || LocalCardCatalog.IsStandardSet(setId));
     }
-    // The set the client shows for a card it has no set for (INVALID): Legacy for a Wild Basic/Classic card, so set
-    // filters, which work by set, treat it as Wild like the Classic (EXPERT1) cards that keep their own set. Null keeps it.
-    internal static int? NativeFallbackSet(bool active, string cardId) =>
-        NativeCardIsWild(active, cardId) == true ? NativeLegacySet : (int?)null;
+    // The client's Wild set filter lists the modern Legacy set. It can omit the retired Hall of Fame set even
+    // when an original like Ragnaros is legal. Map those originals and set-less Wild cards to Legacy.
+    internal static int? NativeFallbackSet(bool active, string cardId, int nativeSet = 0) =>
+        (nativeSet == 0 || nativeSet == (int)SabberStoneCore.Enums.CardSet.HOF) && NativeCardIsWild(active, cardId) == true
+            ? NativeLegacySet : (int?)null;
 
     // This bypasses unavailable native event timing; collection ownership is checked separately.
     private static readonly Lazy<HashSet<string>> testStandardIds = new Lazy<HashSet<string>>(() =>
@@ -205,15 +206,21 @@ internal static class NativeUIProjection
     internal static bool ForcesTestPlayability(bool active, string cardId) =>
         active && cardId != null && (testStandardIds.Value.Contains(cardId) || LocalDecks.IsLegalDeckbuildingCard(cardId));
 
-    // Legacy and admitted Wild expansions need no server launch event. Ownership and format rules still apply.
+    // Legacy and admitted Wild expansions (plus virtual sideboard modules of admitted Wild owners, e.g. Zilliax)
+    // need no server launch event. Ownership and format rules still apply.
     internal static bool ForcesWildPlayability(bool active, string cardId) =>
-        active && LocalDecks.IsWildCollectionCard(cardId);
+        active && (LocalDecks.IsWildCollectionCard(cardId) || LocalDecks.IsAdmittedWildVirtualSideboardCard(cardId));
+
+    // Native DeckRule_IsInFormat validates sideboard slots (including ZilliaxSideboardDeck's non-collectible modules)
+    // through GameUtils.IsCardValidForFormat(FT_WILD, def). Keep LocalDecks.IsLegalWildCard collectible-only for main decks.
+    internal static bool NativeCardValidForWild(string cardId) =>
+        LocalDecks.IsLegalWildCard(cardId) || LocalDecks.IsAdmittedWildVirtualSideboardCard(cardId);
 
     // A deck's hero card goes through the same event check when its deck box is opened or picked. The client ties
     // Illidan (HERO_10) to the "bt_gameplay" event, which is never active offline, so Demon Hunter decks showed
     // "This class is not yet available." The other base heroes use "always".
     internal static bool ForcesHeroPlayability(bool active, string cardId) =>
-        active && cardId != null && (LocalDecks.PlayerHeroes.Contains(cardId) || MonsterHuntAchievements.IsHeroSkin(cardId) || SoloBrawlAchievements.IsHeroSkin(cardId));
+        active && cardId != null && (LocalDecks.PlayerHeroes.Contains(cardId) || LocalAchievementCatalog.IsSyntheticHeroSkin(cardId));
 
     internal static bool OwnsEarnedPortrait(LocalProfile profile, string cardId) =>
         profile != null && (LocalClassRewards.IsEarnOnlySkin(cardId) || AchievementExclusiveCosmetics.ContainsHeroSkin(cardId))
@@ -235,8 +242,11 @@ internal static class NativeUIProjection
         return acknowledged;
     }
 
-    internal static int DeckCopyCount(IEnumerable<string> ids, string cardId) =>
-        ids.Count(id => LocalCardCatalog.CopyGroup(id) == LocalCardCatalog.CopyGroup(cardId));
+    internal static int DeckCopyCount(IEnumerable<string> ids, string cardId)
+    {
+        string group = LocalCardCatalog.DeckCopyGroup(cardId);
+        return ids.Count(id => LocalCardCatalog.DeckCopyGroup(id) == group);
+    }
 
     internal static bool DeckCopyLimitReached(IEnumerable<string> ids, string cardId) =>
         DeckCopyCount(ids, cardId) >= LocalCrafting.Playset(cardId);
@@ -314,7 +324,8 @@ internal static class NativeUIProjection
     // entry for each id. Cards outside it exist natively only once owned (from the collection packet) and only in the
     // owned version, so they never list as missing and CanUpgradeCardToGolden answers NotUpgradable.
     internal static List<string> NativeCollectiblePool(IEnumerable<string> craftable, IEnumerable<LocalCardCount> owned = null) => Supported.Concat(CosmeticHeroPool)
-        .Concat(LocalDecks.ClassicCards.Value.Select(card => card.Id)).Concat(LocalDecks.WildCards.Value.Select(card => card.Id)).Concat((craftable ?? Enumerable.Empty<string>()).Where(id => !LocalDecks.HiddenClassicCard(id))).Concat(OwnedGrantOnlyIds(owned))
+        .Concat(LocalDecks.ClassicCards.Value.Select(card => card.Id)).Concat(LocalDecks.WildCards.Value.Select(card => card.Id))
+        .Concat(LocalDecks.FreeLegacyIds).Concat((craftable ?? Enumerable.Empty<string>()).Where(id => !LocalDecks.HiddenClassicCard(id))).Concat(OwnedGrantOnlyIds(owned))
         .Distinct(StringComparer.Ordinal).OrderBy(id => id).ToList();
     private static bool AdmittedGrantOnly(string id) => LocalWelcomeGift.HistoricalCardIds.Contains(id)
         && LocalProfile.KnownLedgerCard(id) && LocalCardCatalog.InActiveMeta(SabberStoneCore.Model.Cards.FromId(id));
@@ -323,7 +334,7 @@ internal static class NativeUIProjection
     // Deck-slot collectibility: native EvaluateSlot checks it before ownership, so narrowing it turns missing cards
     // (blue ghosts) into invalid ones. Keep the historical predicate and only add owned admitted grants.
     internal static bool IsNativeCollectible(string id, LocalProfile profile) =>
-        LocalDecks.IsLegalClassicCard(id) || LocalDecks.IsAdmittedWildCard(id) || Supported.Contains(id) || LocalDecks.TestStandardCardIds.Contains(id) || CosmeticHeroPool.Contains(id)
+        LocalDecks.IsLegalClassicCard(id) || LocalDecks.IsAdmittedWildCard(id) || LocalDecks.IsFreeLegacyCard(id) || Supported.Contains(id) || LocalDecks.TestStandardCardIds.Contains(id) || CosmeticHeroPool.Contains(id)
         || (AdmittedGrantOnly(id) && profile.TotalOwnedCount(id) > 0);
     internal static readonly HashSet<string> Supported = new HashSet<string>(LocalEconomy.Catalog.Select(c => c.Id)
 #if STANDARD_PROOF
@@ -343,6 +354,8 @@ internal static class NativeUIProjection
         .Concat(LocalCardCatalog.CardStateGeneratedIds.Select(SabberStoneCore.Model.Cards.FromId))
         .Concat(LocalCardCatalog.SupplementalGeneratedIds.Select(SabberStoneCore.Model.Cards.FromId).Where(card => card != null))
         .Concat(LocalCardCatalog.LegacyGeneratedPublicIds.Select(SabberStoneCore.Model.Cards.FromId).Where(card => card != null))
+        .Append(SabberStoneCore.Model.Cards.FromId("EX1_323"))
+        .Where(card => card != null)
         .GroupBy(card => card.Id, StringComparer.Ordinal).ToDictionary(group => group.Key, group => group.First(), StringComparer.Ordinal);
     private static readonly HashSet<SabberStoneCore.Enums.GameTag> DefinitionTags = new HashSet<SabberStoneCore.Enums.GameTag> {
         SabberStoneCore.Enums.GameTag.COLLECTIBLE, SabberStoneCore.Enums.GameTag.CLASS,
@@ -380,6 +393,26 @@ internal static class NativeUIProjection
 #if STANDARD_PROOF
     internal static bool UseOriginalProofDefinition(string id) => StandardProofNative.CollectibleIds.Contains(id);
 #endif
+    // Retail 37.0 stores EX1_323 as a Hero card while SoloStone's engine plays the legacy 9-mana 3/15 minion (VAN_EX1_323).
+    // CORE_EX1_323 remains the modern Core Hero card everywhere.
+    internal static string LegacyPresentationId(string cardId) =>
+        cardId == "EX1_323" ? "VAN_EX1_323" : cardId;
+    internal static string PackPresentationId(string packType, string cardId) =>
+        packType != FairPackRules.Classic ? LegacyPresentationId(cardId) : cardId;
+    internal static string ReceiptCardIdFromPresentation(string packType, string presentedId) =>
+        packType != FairPackRules.Classic && presentedId == "VAN_EX1_323" ? "EX1_323" : presentedId;
+    internal static string[] NormalizedBatchReceipt(string packType, IEnumerable<(string CardId, int Premium)> presented, int packs) =>
+        BatchReceipt(presented.Select(card => LocalPackCard.ReceiptKey(
+            ReceiptCardIdFromPresentation(packType, card.CardId), card.Premium)).ToArray(), packs);
+    internal static bool TryGetLegacyDisplayText(bool active, string cardId, Func<string, string> defaultVariant, out string text)
+    {
+        text = null;
+        if (!active || cardId != "EX1_323" || defaultVariant == null) return false;
+        var card = SabberStoneCore.Model.Cards.FromId(cardId);
+        if (card == null || string.IsNullOrEmpty(card.Text)) return false;
+        text = defaultVariant(card.Text);
+        return !string.IsNullOrEmpty(text);
+    }
     internal static bool SupportsPreview(string id) => id != null && PreviewCards.ContainsKey(id);
     internal static bool TryGetDefinitionTag(bool definitionContext, bool definitionsLoaded,
         bool canonicalDefinition, string id, int nativeTag, out int value)
@@ -391,6 +424,7 @@ internal static class NativeUIProjection
 #if ENGINE_SOURCE
         if ((nativeTag == 2352 || nativeTag == 2353) && card.Type != SabberStoneCore.Enums.CardType.LOCATION) return false;
 #endif
+        if (engineTag == SabberStoneCore.Enums.GameTag.ARMOR && card.Id == "EX1_323") { value = 0; return true; }
         if (!DefinitionTags.Contains(engineTag) && !IsModernQuestDefinitionTag(card, engineTag)) return false;
         if (engineTag == SabberStoneCore.Enums.GameTag.HEALTH && card.Type == SabberStoneCore.Enums.CardType.WEAPON)
             engineTag = SabberStoneCore.Enums.GameTag.DURABILITY;
@@ -405,6 +439,7 @@ internal static class NativeUIProjection
 #if ENGINE_SOURCE
         if ((nativeTag == 2352 || nativeTag == 2353) && card.Type != SabberStoneCore.Enums.CardType.LOCATION) return false;
 #endif
+        if (engineTag == SabberStoneCore.Enums.GameTag.ARMOR && card.Id == "EX1_323") { value = 0; return true; }
         if (!DefinitionTags.Contains(engineTag) && !FlattenedDbfTags.Contains(engineTag)
             && !IsModernQuestDefinitionTag(card, engineTag)) return false;
         if (engineTag == SabberStoneCore.Enums.GameTag.HEALTH && card.Type == SabberStoneCore.Enums.CardType.WEAPON)
@@ -470,6 +505,73 @@ internal static class NativeUIProjection
         engineEntity = candidate;
         return true;
     }
+
+    // Restoring hidden decks takes effect at the next bootstrap. Use only this session's
+    // projected starters and retain their original slots so template IDs never shift.
+    internal static int[] VisibleStarterSlots(IEnumerable<string> sessionKeys, IEnumerable<string> hidden, bool classic = false)
+    {
+        var visible = new HashSet<string>(VisibleLoanerKeys(sessionKeys, hidden), StringComparer.Ordinal);
+        var starters = classic ? LocalDecks.ClassicStarters : LocalDecks.PlayerCoreStarterDecks;
+        // Synthetic rows survive scene changes. Classic and Core must never reuse a template ID.
+        int offset = classic ? PlayerLoanerCapacity : 0;
+        return Enumerable.Range(0, starters.Count).Where(slot => visible.Contains(starters[slot].Id))
+            .Select(slot => offset + slot).ToArray();
+    }
+
+    internal const int FirstStarterTemplateId = 1790000000;
+
+    // A queued click can outlive Classic support. Reserve its IDs even when no decks are available.
+    internal static bool IsStarterTemplate(int id) => id >= FirstStarterTemplateId
+        && id < FirstStarterTemplateId + PlayerLoanerCapacity + LocalDecks.ClassicHeroes.Count;
+
+    internal static LocalDeck StarterForSlot(int slot)
+    {
+        bool classic = slot >= PlayerLoanerCapacity;
+        var starters = classic ? LocalDecks.ClassicStarters : LocalDecks.PlayerCoreStarterDecks;
+        int index = classic ? slot - PlayerLoanerCapacity : slot;
+        return index >= 0 && index < starters.Count ? starters[index] : null;
+    }
+
+    internal static bool UsePlayLoanerPicker(bool playScreen, bool supportedFormat,
+        bool setupSucceeded) => setupSucceeded && playScreen && supportedFormat;
+
+    // On the format reload, let the client resolve the loaner template or default to page zero.
+    // Leave the saved deck ID intact for normal entry and post-match selection.
+    internal static long InitialPlayDeck(long remembered, bool classicLoaners, bool playReload) =>
+        classicLoaners && playReload ? 0L : remembered;
+
+    // Loaner deckboxes carry DeckTemplateId instead of DeckID, so a remembered starter deck ID
+    // (for example after a restart or resumed results screen) resolves to its projected template ID.
+    internal static int RememberedLoanerTemplateId(long deckId, IEnumerable<KeyValuePair<int, long>> projected)
+    {
+        if (deckId == 0 || projected == null) return 0;
+        foreach (var pair in projected)
+            if (pair.Value == deckId && IsStarterTemplate(pair.Key)) return pair.Key;
+        return 0;
+    }
+
+    internal static bool ClassicInOrdinaryPlay(bool pickerReady, bool casual) =>
+        !pickerReady || casual || !LocalDecks.ClassicLoanersReady;
+
+    // A failed picker returns unclaimed starters to the tray. A permanent choice still applies
+    // to both Play and Collection until the next bootstrap removes those decks from the manager.
+    internal static List<T> FilterOrdinaryStarterDecks<T>(List<T> decks, Func<T, long> deckId,
+        LocalProfile profile, bool pickerReady, bool casual = false, bool collection = false)
+    {
+        if (!pickerReady && !ClassicPickerUnavailable && !profile.StarterGroupClaimed(false) && !profile.StarterGroupClaimed(true)) return decks;
+        return decks.Where(deck => {
+            long id = deckId(deck);
+            if (IsPersonalId(id)) return true;
+            string key = HideableLoanerKey(id);
+            if (key == null) return true;
+            if (profile.RetiredStarter(key)) return false;
+            // Casual accepts Classic decks too, but its native page only projects Standard.
+            bool classic = key.StartsWith(LocalProfile.ClassicStarterLoanerPrefix, StringComparison.Ordinal);
+            if (classic && ClassicPickerUnavailable) return false;
+            return classic && !collection ? ClassicInOrdinaryPlay(pickerReady, casual) : !pickerReady;
+        }).ToList();
+    }
+
     internal static long DeckId(string key)
     {
 #if STANDARD_PROOF
@@ -1176,12 +1278,16 @@ internal static class NativeUIProjection
         "NetCacheFeatures", "NetCacheHeroLevels", "NetCacheBoosters", "NetCacheProfileProgress", "NetCachePlayerRecords",
         "NetCacheMedalInfo", "NetCacheCardBacks", "NetCacheCoins", "NetCacheFavoriteHeroes", "NetCachePets"
     }.Contains(name);
-    internal static bool AllowedPreference(string name) => name == "COLLECTION_MANAGER" || name == "PLAYER_FLAGS" || name == "GAME_MODE_SCENE";
+    internal static bool AllowedPreference(string name) => name == "COLLECTION_MANAGER" || name == "PLAYER_FLAGS" || name == "GAME_MODE_SCENE"
+        || name == "RETURNING_PLAYER_EXPERIENCE";
     // The Modes screen remembers the entry last selected and the modes already seen (its "new" banners).
     internal static bool AllowedPreferenceSave(string key, string subkey, long[] values) => key == "COLLECTION_MANAGER"
         || key == "GAME_MODE_SCENE" && (subkey == "GAME_MODE_SCENE_LAST_SELECTED_GAME_MODE" || subkey == "GAME_MODE_SCENE_SEEN_GAME_MODES")
         || key == "PLAYER_FLAGS" && subkey == "PLAYER_FLAGS_HAS_SEEN_MASS_PACK_OPENING_TOOLTIP"
             && values != null && values.Length == 1 && values[0] == 1
+        || key == "RETURNING_PLAYER_EXPERIENCE" && values?.Length == 1
+            && (subkey == "HAS_SEEN_LOANER_DECKS_ON_FIRST_LOGIN_TRIAL_START" && values[0] == 1
+                || subkey == "LAST_LOANER_DECK_SELECTED_TEMPLATE_ID" && values[0] >= 0)
         || key == "PLAYER_FLAGS" && AllowedArenaPreference(subkey, values);
     internal static bool AllowedArenaPreference(string subkey, long[] values) => values != null && values.Length == 1
         && (subkey == "PLAYER_FLAGS_LAST_SEEN_ARENA_SEASON" && values[0] == 1
@@ -1208,10 +1314,38 @@ internal static class NativeUIProjection
         }
         return null;
     }
+    // A broken tray must not invalidate decks already loaded into CollectionManager.
+    internal static bool ClassicPickerUnavailable;
+    internal static void DisableClassicPicker(bool wasClassic, bool refreshTray, Action restore, Action reloadGroup)
+    {
+        if (ClassicPickerUnavailable) return;
+        ClassicPickerUnavailable = true;
+        if (wasClassic) restore();
+        // Casual and fallback trays may already contain Classic starters.
+        if (wasClassic || refreshTray) reloadGroup();
+    }
+
     // Classic requires the installed Classic catalog; Wild requires admitted Wild cards.
     internal static bool IsDisabledFormatMode(string mode) => mode != null && mode != "STANDARD" && mode != "CASUAL"
-        && (mode != "CLASSIC" || LocalDecks.ClassicStarters.Count == 0)
+        && (mode != "CLASSIC" || ClassicPickerUnavailable || LocalDecks.ClassicStarters.Count == 0)
         && (mode != "WILD" || !LocalDecks.WildEnabled);
+    // The tray has already switched. Even if the preference cannot be saved, its buttons must
+    // follow the live format, which may differ from the remembered choice on a fallback client.
+    internal static void RememberPlayMode(LocalProfile profile, bool casual, string format, bool wasClassic,
+        Action reloadGroup, bool wasCasual = false)
+    {
+        try { profile.SetPreferredPlayMode(casual, format); }
+        finally
+        {
+            // Once both pages have retired, the native tray can switch formats in place.
+            bool classicPage = LocalDecks.ClassicLoanersReady && !ClassicPickerUnavailable && !profile.StarterGroupClaimed(true);
+            // Casual also exposes Classic starters on ordinary pages built at scene load.
+            if ((wasClassic != (format == LocalProfile.ClassicFormat) && (!profile.StarterGroupClaimed(false) || classicPage))
+                || (wasCasual != casual && classicPage))
+                reloadGroup();
+        }
+    }
+
     // The native picker's ranked/Casual choice (NativeFormatLock.StandardMode keeps it; boot restores the save's
     // LocalProfile.PrefersCasual). IN_RANKED_PLAY_MODE reads its inverse, so the client renders Casual natively.
     internal static bool CasualPlayMode;

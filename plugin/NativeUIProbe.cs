@@ -54,6 +54,7 @@ internal static partial class NativeUIProbe
     private static string runId, phase = "WaitingBridge", failure = "", missing = "", baselineHash, selected = "", packStartHash = "", packCommitHash = "";
     private static string transactionFacts = "none", liveGrantProof = "none";
     private static string[] receipt;
+    private static string receiptPackType;
     private static bool active, ready, attempted, replayArmed, replayRunning, massBoosterFed, doneAcknowledged, sceneWaiting, auditingOriginal, auditingEffective;
 #if STANDARD_PROOF
     private static bool proofAuditPassed;
@@ -258,10 +259,12 @@ internal static partial class NativeUIProbe
         Hook(harmony, typeof(Hub), "Start", nameof(LocalHubStart));
         harmony.Patch(Required(typeof(CollectionManagerDisplay), "Exit"),
             transpiler: new HarmonyMethod(typeof(NativeUIProbe), nameof(CollectionExitOnlineCheck)));
+        Hook(harmony, typeof(DeckPickerTrayDisplay), "NavigateToCollectionManager", nameof(AllowPickerCollection), Type.EmptyTypes);
         Hook(harmony, typeof(GameSaveDataManager), "Request", nameof(Preferences), new[] { typeof(List<GameSaveKeyId>), typeof(GameSaveDataManager.OnRequestDataResponseDelegate) });
         Hook(harmony, typeof(GameSaveDataManager), "SaveSubkeys", nameof(SavePreferences));
         NativeModesMenu.Install(harmony, log);
         NativeRunModes.Install(harmony, log);
+        NativeDuelsMode.Install(harmony, log, Reports);
         NativeCoopMode.Install(harmony, log);
         Hook(harmony, typeof(CollectionManager), "SendCreateDeck", nameof(CreateLocalDraft));
         InitializeCosmeticTrayBinding(harmony);
@@ -321,6 +324,8 @@ internal static partial class NativeUIProbe
         NativePetMoment.Initialize(harmony, logger);
         NativeWelcomeUI.Initialize(logger);
         NativeFormatLock.Initialize(harmony, logger);
+        if (ClientChecks.LoanerBindingsAvailable)
+            NativeLoanerPicker.Initialize(logger);
         InitializeRecipePicker(harmony);
     }
 
@@ -430,10 +435,12 @@ internal static partial class NativeUIProbe
             NativeWelcomeUI.Update(Profile, WelcomeContextReady, WelcomeScrollHubReady);
             NativeCollectionStatus.Update();
             NativeFormatLock.Update();
+            if (ClientChecks.LoanerBindingsAvailable) NativeLoanerPicker.LeavePlayIfNeeded();
             NativeHelpUI.Update(AtHome());
             RoutePendingRewardHome();
             RouteFinishedMatchToPicker();
             NativeRunModes.Update();
+            NativeDuelsMode.Update();
             BindPicker();
             NativeRematchUI.Update(pickerTray);
             NativeDeckPickerGuide.Update(pickerTray);
@@ -453,9 +460,11 @@ internal static partial class NativeUIProbe
                     if (Profile.PackRevealPending)
                     {
                         RememberPendingReceipt();
-                        foreach (var card in Profile.PendingPacks.SelectMany(pending => pending.Cards)) pack.AddFakeBoosterCard(card.Id, (TAG_PREMIUM)card.Premium);
+                        foreach (var pending in Profile.PendingPacks)
+                        foreach (var card in pending.Cards)
+                            pack.AddFakeBoosterCard(NativeUIProjection.PackPresentationId(pending.PackType, card.Id), (TAG_PREMIUM)card.Premium);
                     }
-                    else { receipt = null; receiptSequence = 0; receiptPacks = 0; }
+                    else { receipt = null; receiptPackType = null; receiptSequence = 0; receiptPacks = 0; }
                     armedPack = pack;
                     State(receipt == null ? "PackArmed:ready for transaction" : "PackArmed:pending receipt ready");
                 }
@@ -487,9 +496,9 @@ internal static partial class NativeUIProbe
     private static void RouteFinishedMatchToPicker()
     {
         if (!SceneMgr.IsInitialized()) return;
-        // A run fight's or co-op match's game scene belongs to its mode, which leaves it for its own screen.
+        // A run fight's, Duels match's, or co-op match's game scene belongs to its mode, which leaves it for its own screen.
         bool stable = active && ready && !sceneWaiting && !SceneMgr.Get().IsTransitioning() && !NativeRewardUI.Active
-            && !NativeRunModes.OwnsMatch && !NativeCoopMode.OwnsMatch(ClientBridge.CurrentMatch);
+            && !NativeRunModes.OwnsMatch && !NativeDuelsMode.OwnsMatch && !NativeCoopMode.OwnsMatch(ClientBridge.CurrentMatch);
         if (LocalRewardPresentation.ShouldRouteFinishedToPicker(stable, Profile?.PendingRewardPresentation != null,
             Profile?.Pending != null, LocalLadder.Screen, SceneMgr.Get().GetMode() == SceneMgr.Mode.GAMEPLAY))
             Navigate(SceneMgr.Mode.TOURNAMENT);
@@ -505,13 +514,15 @@ internal static partial class NativeUIProbe
     private static void Bootstrap()
     {
         State("Projecting"); baselineHash = Hash();
+        try { LocalDecks.ConfigureClassicLoaners(NativeLoanerPicker.Ready); }
+        catch (Exception error) { log.LogWarning("LOANER_PICKER using Basic Classic decks: " + error.Message); }
         EnsureSyntheticHeroSkins();
         // Native Options reads these dimensions; Unity restores the display separately.
         // Test lanes skip it: the options file is shared with the owner's full-screen lane 0 and a windowed lane must not leave its size there.
         if (Array.IndexOf(Environment.GetCommandLineArgs(), "-hs-native-ui-lane") < 0)
         {
-            Options.Get().SetInt(Option.GFX_WIDTH, Screen.width);
-            Options.Get().SetInt(Option.GFX_HEIGHT, Screen.height);
+            Options.Get().SetInt(ClientEnum.Named<Option>(nameof(Option.GFX_WIDTH)), Screen.width);
+            Options.Get().SetInt(ClientEnum.Named<Option>(nameof(Option.GFX_HEIGHT)), Screen.height);
         }
         // Native totals span every version; per-version rows go into the collection packet below.
         var own = NativeUIProjection.TotalOwned(Profile);
@@ -538,7 +549,7 @@ internal static partial class NativeUIProbe
         foreach (string key in NativeUIProjection.VisibleLoanerKeys(
             NativeUIProjection.ProjectedLoanerKeys(decks.Count, testLoanerGroup)
                 .Concat(LocalDecks.ClassicStarters.Select(deck => deck.Id)),
-            Profile.HiddenLoaners))
+            Profile.HiddenLoaners).Where(key => !Profile.RetiredStarter(key)))
             decks.Add(NativeUIProjection.DeckId(key), LocalDecks.Get(key));
 #if !SOLOSTONE_RELEASE
         AuditCards();
@@ -597,6 +608,13 @@ internal static partial class NativeUIProbe
             contents.Add(content);
         }
         Publish(headers);
+        // Suppress the first-visit page reset so returning to Play preserves selection for Rematch.
+        if (ClientChecks.LoanerBindingsAvailable)
+        {
+            EnsurePreference(GameSaveKeyId.RETURNING_PLAYER_EXPERIENCE);
+            SaveLocal(new GameSaveDataManager.SubkeySaveRequest(GameSaveKeyId.RETURNING_PLAYER_EXPERIENCE,
+                GameSaveKeySubkeyId.HAS_SEEN_LOANER_DECKS_ON_FIRST_LOGIN_TRIAL_START, 1L));
+        }
         EnsurePreference(GameSaveKeyId.COLLECTION_MANAGER); EnsurePreference(GameSaveKeyId.PLAYER_FLAGS);
         NativeArena.TryBootstrap();
         SaveLocal(new GameSaveDataManager.SubkeySaveRequest(GameSaveKeyId.PLAYER_FLAGS, GameSaveKeySubkeyId.PLAYER_FLAGS_HAS_UNLOCKED_ARENA, 1L));
@@ -1519,11 +1537,8 @@ internal static partial class NativeUIProbe
             tray.OverridePlayButtonCallback(OnPlay); boundButton = button; log.LogInfo("NATIVE_PICKER Play bound to durable start");
         }
         var native = tray?.GetSelectedCollectionDeck();
-        if (native != null)
-        {
-            ValidateNative(native);
+        if (native != null && TryValidatePickerSelection(native, "bind") != null)
             selected = native.ID + "|" + native.Name + "|" + native.HeroCardID + "|" + string.Join(",", native.GetCardsWithCardID().OrderBy(id => id));
-        }
     }
     // The ledger key a match on this native deck settles under (what StartPicked passes to LocalLadder.StartSelected); null when unmapped.
     internal static string DeckKeyOf(CollectionDeck native)
@@ -1547,7 +1562,15 @@ internal static partial class NativeUIProbe
             var tray = UnityEngine.Object.FindFirstObjectByType<DeckPickerTrayDisplay>();
             var native = tray?.GetSelectedCollectionDeck();
             selected = "";
-            var local = ValidateNative(native);
+            var local = TryValidatePickerSelection(native, "play");
+            if (local == null)
+            {
+                DialogManager.Get()?.ShowPopup(new AlertPopup.PopupInfo {
+                    m_headerText = "Deck Unavailable", m_text = "This starter deck can't be played right now. Choose another deck.",
+                    m_responseDisplay = AlertPopup.ResponseDisplay.OK
+                });
+                return;
+            }
             selected = native.ID + "|" + native.Name + "|" + native.HeroCardID + "|" + string.Join(",", native.GetCardsWithCardID().OrderBy(id => id));
             LocalCustomDeck custom = Profile.GetDraft(native.ID);
             var wild = custom == null || local.IsClassic || local.IsWild ? Array.Empty<string>() : Profile.WildCards(custom.Id);
@@ -1748,10 +1771,11 @@ internal static partial class NativeUIProbe
             // Every screen left for another is a chance to roll back a run fight marker the save refused (FlushFailedStart):
             // left on, it refuses every match start.
             NativeRunModes.FlushFailedStart();
+            NativeDuelsMode.FlushFailedStart();
             if (mode == SceneMgr.Mode.PACKOPENING)
             {
                 if (Profile.PackRevealPending) RememberPendingReceipt();
-                else { receipt = null; receiptSequence = 0; receiptPacks = 0; }
+                else { receipt = null; receiptPackType = null; receiptSequence = 0; receiptPacks = 0; }
                 packStartHash = Hash(); packCommitHash = ""; replayArmed = true; doneAcknowledged = false;
                 armedPack = null; revealDirector = null; massBoosterFed = false;
                 PublishBoosters();
@@ -1760,7 +1784,7 @@ internal static partial class NativeUIProbe
             if (mode == SceneMgr.Mode.TOURNAMENT)
             {
                 PublishMedal();
-                if (lastSelectedId != 0) Options.Get().SetLong(Option.LAST_CUSTOM_DECK_CHOSEN, lastSelectedId);
+                if (lastSelectedId != 0) Options.Get().SetLong(ClientEnum.Named<Option>(nameof(Option.LAST_CUSTOM_DECK_CHOSEN)), lastSelectedId);
             }
             NativeArenaMenu.Close();
             target = mode; sceneWaiting = true; sceneBegan = Time.realtimeSinceStartup;
@@ -1822,12 +1846,15 @@ internal static partial class NativeUIProbe
             var batch = Profile.BeginNativePacks(resumed ? Profile.LastPack.PackType : packType, resumed ? 1 : __1);
             LocalPackResult committed = batch[batch.Count - 1];
             receiptPacks = batch.Count;
+            receiptPackType = committed.PackType;
             receipt = NativeUIProjection.PendingReceipt(batch);
             receiptSequence = Profile.PackSequence;
             var cards = (List<NetCache.BoosterCard>)Field(__instance, "m_fakeBoosterCards");
             cards.Clear();
-            foreach (var card in batch.SelectMany(pending => pending.Cards)) __instance.AddFakeBoosterCard(card.Id, (TAG_PREMIUM)card.Premium);
-            if (!NativeUIProjection.BatchReceipt(cards.Select(card => LocalPackCard.ReceiptKey(card.Def.Name, (int)card.Def.Premium)).ToArray(), receiptPacks).SequenceEqual(receipt))
+            foreach (var pending in batch)
+            foreach (var card in pending.Cards)
+                __instance.AddFakeBoosterCard(NativeUIProjection.PackPresentationId(pending.PackType, card.Id), (TAG_PREMIUM)card.Premium);
+            if (!NativeUIProjection.NormalizedBatchReceipt(receiptPackType, cards.Select(card => (card.Def.Name, (int)card.Def.Premium)), receiptPacks).SequenceEqual(receipt))
                 throw new InvalidOperationException("Committed native receipt was not installed exactly");
             var grants = NativeUIProjection.NewGrantCounts(batch.SelectMany(pack => pack.Cards));
             if (resumed)
@@ -1952,7 +1979,8 @@ internal static partial class NativeUIProbe
     {
         var hidden = Field(director, director.IsMassPackOpening() ? "m_massPackOpeningHiddenCards" : "m_hiddenCards");
         var cards = (Field(hidden, "m_cards") as IEnumerable)?.Cast<PackOpeningCard>().Where(card => card != null).ToArray();
-        string[] actorIds = cards?.Select(card => LocalPackCard.ReceiptKey(card.GetActor()?.GetEntityDef()?.GetCardId(),
+        string[] actorIds = cards?.Select(card => LocalPackCard.ReceiptKey(
+            NativeUIProjection.ReceiptCardIdFromPresentation(receiptPackType, card.GetActor()?.GetEntityDef()?.GetCardId()),
             (int)(card.GetActor()?.GetPremium() ?? TAG_PREMIUM.NORMAL))).ToArray();
         bool[] revealed = cards?.Select(card => card.IsRevealed()).ToArray();
         if (!NativeUIProjection.CanAcknowledgePackReveal(active, replayRunning, advanceShown,
@@ -1965,7 +1993,8 @@ internal static partial class NativeUIProbe
         if (!active || !replayRunning || !ReferenceEquals(__instance, Field(revealDirector, "m_massPackOpeningHiddenCards"))) return;
         massPageReady = false;
         massRevealAllStarted = false;
-        massPageReceipt = __0?.Select(card => LocalPackCard.ReceiptKey(card.Def.Name, (int)card.Def.Premium)).ToArray();
+        massPageReceipt = __0?.Select(card => LocalPackCard.ReceiptKey(
+            NativeUIProjection.ReceiptCardIdFromPresentation(receiptPackType, card.Def.Name), (int)card.Def.Premium)).ToArray();
         if (!NativeUIProjection.ReceiptContainsPage(receipt, massPageReceipt))
             Fail(new InvalidOperationException("Native dequeued highlight page does not belong to the committed receipt"));
     }
@@ -2045,7 +2074,8 @@ internal static partial class NativeUIProbe
             bool directorMatches = ReferenceEquals(__instance, revealDirector);
             if (!replayRunning || !directorMatches || doneAcknowledged) return false;
             var summary = Field(__instance, "m_massPackOpeningSummary");
-            string[] shown = (Field(summary, "m_cards") as List<NetCache.BoosterCard>)?.Select(card => LocalPackCard.ReceiptKey(card.Def.Name, (int)card.Def.Premium)).ToArray();
+            string[] shown = (Field(summary, "m_cards") as List<NetCache.BoosterCard>)?.Select(card => LocalPackCard.ReceiptKey(
+                NativeUIProjection.ReceiptCardIdFromPresentation(receiptPackType, card.Def.Name), (int)card.Def.Premium)).ToArray();
             int packs = Field(summary, "m_numPacksOpened") is int count ? count : 0;
             if (!NativeUIProjection.CanAcknowledgeMassReveal(active, replayRunning, __instance.IsMassPackOpening(), directorMatches,
                 receipt, receiptPacks, shown, packs, doneAcknowledged, massBoosterFed && massHighlightsFinished && massSummaryDismissed))
@@ -2156,7 +2186,7 @@ internal static partial class NativeUIProbe
             if (center != null) { UnityEngine.Object.Destroy(center); AccessTools.Field(typeof(PackOpening), "m_centerPack").SetValue(pack, null); }
             var fake = (List<NetCache.BoosterCard>)Field(pack, "m_fakeBoosterCards");
             var cards = fake.ToList();
-            if (!NativeUIProjection.BatchReceipt(cards.Select(card => LocalPackCard.ReceiptKey(card.Def.Name, (int)card.Def.Premium)).ToArray(), packs).SequenceEqual(receipt))
+            if (!NativeUIProjection.NormalizedBatchReceipt(receiptPackType, cards.Select(card => (card.Def.Name, (int)card.Def.Premium)), packs).SequenceEqual(receipt))
                 throw new InvalidOperationException("Mass receipt not installed exactly");
             fake.Clear();
             director.SetNumPacksOpened(packs);
@@ -2177,6 +2207,7 @@ internal static partial class NativeUIProbe
     {
         var packs = Profile.PendingPacks;
         receipt = NativeUIProjection.PendingReceipt(packs);
+        receiptPackType = packs.Count > 0 ? packs[0].PackType : null;
         receiptPacks = packs.Count;
         receiptSequence = Profile.PackSequence;
     }
@@ -2280,10 +2311,11 @@ internal static partial class NativeUIProbe
     {
         if (!active) return true;
         bool valid = __0 != null && __0.Count > 0 && __0.All(k => NativeUIProjection.AllowedPreference(k.ToString()) || NativeRunModes.OwnsKey(k)
-            || NativeRunModes.IgnoresKey(k));
+            || NativeDuelsMode.OwnsKey(k) || NativeRunModes.IgnoresKey(k));
         if (valid) foreach (var key in __0)
         {
             if (NativeRunModes.OwnsKey(key)) NativeRunModes.Serve(key, GameSaveDataManager.Get().ApplyGameSaveDataUpdate);
+            else if (NativeDuelsMode.OwnsKey(key)) NativeDuelsMode.Serve(key, GameSaveDataManager.Get().ApplyGameSaveDataUpdate);
             else if (!NativeRunModes.IgnoresKey(key)) EnsurePreference(key);
         }
         else Fail(new InvalidOperationException("Unknown preference request: " + string.Join(",", __0 ?? new List<GameSaveKeyId>())));
@@ -2293,7 +2325,8 @@ internal static partial class NativeUIProbe
     {
         if (!active) return true;
         bool valid = __0 != null && __0.Count > 0 && __0.All(r => r != null
-            && (NativeUIProjection.AllowedPreferenceSave(r.Key.ToString(), r.Subkey.ToString(), r.Long_Values) || NativeRunModes.OwnsKey(r.Key)));
+            && (NativeUIProjection.AllowedPreferenceSave(r.Key.ToString(), r.Subkey.ToString(), r.Long_Values)
+                || NativeRunModes.OwnsKey(r.Key) || NativeDuelsMode.OwnsKey(r.Key)));
         try
         {
             // A batch that writes a paused run mode's key is refused whole before any of it is written or served, and answered
@@ -2311,6 +2344,13 @@ internal static partial class NativeUIProbe
                     // stays and the client can write it again. It is no gap in what is served here, so it does not block the UI.
                     if (!NativeRunModes.TryWrite(request)) { valid = false; continue; }
                     NativeRunModes.RefreshSaveKey(request.Key);
+                    continue;
+                }
+                if (NativeDuelsMode.OwnsKey(request.Key))
+                {
+                    if (!NativeDuelsMode.TryWrite(request)) { valid = false; continue; }
+                    SaveLocal(request);
+                    NativeDuelsMode.Serve(request.Key, GameSaveDataManager.Get().ApplyGameSaveDataUpdate);
                     continue;
                 }
                 EnsurePreference(request.Key);
@@ -2673,7 +2713,8 @@ internal static partial class NativeUIProbe
     {
         var pack = UnityEngine.Object.FindFirstObjectByType<PackOpening>();
         var packCards = UnityEngine.Object.FindObjectsByType<PackOpeningCard>(FindObjectsSortMode.None);
-        var packActorIds = packCards.Select(card => LocalPackCard.ReceiptKey(card.GetActor()?.GetEntityDef()?.GetCardId(),
+        var packActorIds = packCards.Select(card => LocalPackCard.ReceiptKey(
+            NativeUIProjection.ReceiptCardIdFromPresentation(receiptPackType, card.GetActor()?.GetEntityDef()?.GetCardId()),
             (int)(card.GetActor()?.GetPremium() ?? TAG_PREMIUM.NORMAL))).ToArray();
         var packDetails = packCards.Select(card => {
             var actor = card.GetActor();
@@ -2737,7 +2778,7 @@ internal static partial class NativeUIProbe
             "menuButtonInitialized=" + (Field(BnetBar.Get()?.m_menuButton, "m_highlightsByState") != null),
             "renderResolution=" + Screen.width + "x" + Screen.height,
             "fullscreen=" + Screen.fullScreen,
-            "spectatorOpenJoin=" + Options.Get().GetBool(Option.SPECTATOR_OPEN_JOIN),
+            "spectatorOpenJoin=" + Options.Get().GetBool(OfflineProbe.SpectatorOpenJoin),
             "homeButton.Play=" + ButtonStatus(box?.m_PlayButton, pressDisabled),
             "homeButton.Packs=" + ButtonStatus(box?.m_OpenPacksButton, pressDisabled),
             "homeButton.Collection=" + ButtonStatus(box?.m_CollectionButton, pressDisabled),
@@ -2785,4 +2826,93 @@ internal static partial class NativeUIProbe
 
     internal static bool SceneSettled => ready && !sceneWaiting && SceneMgr.IsInitialized()
         && SceneMgr.Get().IsSceneLoaded() && !SceneMgr.Get().IsTransitionNowOrPending() && SplashScreen.Get() == null;
+
+    private static bool AllowPickerCollection()
+    {
+        if (!active) return true;
+        var scene = SceneMgr.Get();
+        return NativeMenuFlow.PickerCollectionAllowed(scene.IsModeRequested(SceneMgr.Mode.COLLECTIONMANAGER),
+            scene.GetMode() == SceneMgr.Mode.TOURNAMENT && scene.IsTransitionNowOrPending());
+    }
+
+    // Keep these members after MassBoosterOpened. The binding scanner pins its generated iterator name.
+    // Collection hides the starter slots, but the native manager still needs space for them.
+    internal static int DisplayedDeckLimit(int retail)
+    {
+        try
+        {
+            if (active && ClientChecks.LoanerBindingsAvailable && NativeLoanerPicker.PersonalCollection)
+                return NativeUIProjection.MaximumPersonalDecks;
+        }
+        catch (Exception) { } // Transpiled callers must still get the normal tray limit.
+        return DeckTraySlots(retail);
+    }
+
+    internal static void RememberLoanerTemplate(int templateId)
+    {
+        if (!ClientChecks.LoanerBindingsAvailable || templateId <= 0 || GameSaveDataManager.Get() == null) return;
+        EnsurePreference(GameSaveKeyId.RETURNING_PLAYER_EXPERIENCE);
+        SaveLocal(new GameSaveDataManager.SubkeySaveRequest(GameSaveKeyId.RETURNING_PLAYER_EXPERIENCE,
+            GameSaveKeySubkeyId.LAST_LOANER_DECK_SELECTED_TEMPLATE_ID, templateId));
+    }
+
+    internal static void ProjectClaimedStarter(LocalCustomDeck saved)
+    {
+        var manager = CollectionManager.Get();
+        var owned = Profile.Collection;
+        AddNativeGrants(NativeUIProjection.ShopGrantCounts(owned, saved.Cards.Where(owned.ContainsKey),
+            id => manager.GetOwnedCount(id, TAG_PREMIUM.NORMAL)));
+        ProjectNewPersonalDeck(saved);
+        RefreshCosmetics();
+    }
+
+    internal static int[] VisibleStarterSlots() =>
+        NativeUIProjection.VisibleStarterSlots(SessionLoanerKeys().Where(key => !Profile.RetiredStarter(key)), Profile.HiddenLoaners,
+            LocalDeckFormat == FormatType.FT_CLASSIC);
+
+    // Only the copy gets a loaner template. Collection keeps the original deck and cosmetics.
+    internal static bool TryGetProjectedStarterDeck(string key, out CollectionDeck deck)
+    {
+        deck = null;
+        if (string.IsNullOrEmpty(key) || Profile == null
+            || !LocalProfile.IsHideableLoaner(key)
+            || Profile.IsLoanerHidden(key)
+            || !IsPlayLoanerContext(true)) return false;
+        try
+        {
+            var manager = CollectionManager.Get();
+            var projected = manager?.GetDeck(NativeUIProjection.DeckId(key));
+            if (projected == null || projected.ID != NativeUIProjection.DeckId(key)) return false;
+            ValidateNative(projected);
+            var copy = new CollectionDeck();
+            copy.CopyFrom(projected);
+            copy.ID = projected.ID;
+            deck = copy;
+            return true;
+        }
+        catch (Exception error) when (!(error is OutOfMemoryException)) { return false; }
+    }
+
+    internal static bool IsPlayLoanerContext(bool setupSucceeded) => Profile != null
+        && NativeUIProjection.UsePlayLoanerPicker(
+            SceneMgr.IsInitialized() && SceneMgr.Get().GetMode() == SceneMgr.Mode.TOURNAMENT,
+            LocalDeckFormat == FormatType.FT_STANDARD || LocalDeckFormat == FormatType.FT_WILD
+                || (LocalDeckFormat == FormatType.FT_CLASSIC && NativeFormatLock.ClassicPlayAvailable), setupSucceeded);
+
+    private static readonly HashSet<string> refusedStarterSelections = new HashSet<string>(StringComparer.Ordinal);
+    private static LocalDeck TryValidatePickerSelection(CollectionDeck native, string where)
+    {
+        if (native != null && decks.TryGetValue(native.ID, out var local) && Profile.RetiredStarter(local.Id)) return null;
+        try { return ValidateNative(native); }
+        catch (InvalidOperationException error) when (native != null
+            && IsPlayLoanerContext(ClientChecks.LoanerBindingsAvailable)
+            && NativeUIProjection.HideableLoanerKey(native.ID) != null)
+        {
+            string id = native.ID + "|" + native.Name + "|" + error.Message;
+            if (refusedStarterSelections.Add(id))
+                log.LogWarning("NATIVE_PICKER_STARTER_REFUSED where=" + where + " deck=" + native.ID + "|" + native.Name
+                    + " reason=" + error.Message);
+            return null;
+        }
+    }
 }

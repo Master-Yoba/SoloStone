@@ -38,8 +38,12 @@ namespace SabberStoneCore.Tasks.SimpleTasks
             if (Spec?.Source == SelectorSource.HandOrBoard)
                 candidates = controller.HandZone.Select(p => p.Id).Concat(candidates);
             var offers = candidates.Where(id => Spec == null || SelectorSpec.Matches(game, controller, frame, Spec, id)).ToList();
+            if (offers.Count < (Spec?.MinimumCandidates ?? 1))
+            {
+                if (Spec != null) frame.OfferEntityIds = Array.Empty<int>();
+                return Spec?.IfEmpty == EmptySelectorAction.StopRecipe ? TaskState.STOP : TaskState.COMPLETE;
+            }
             if (Spec != null) frame.OfferEntityIds = offers.ToArray();
-            if (offers.Count == 0) return Spec?.IfEmpty == EmptySelectorAction.StopRecipe ? TaskState.STOP : TaskState.COMPLETE;
             if (Spec?.UsePlayTarget == true && offers.Contains(frame.TargetId))
             {
                 frame.Choose(game, frame.TargetId);

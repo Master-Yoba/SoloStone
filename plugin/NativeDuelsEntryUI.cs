@@ -1,0 +1,258 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using BepInEx.Logging;
+using HarmonyLib;
+using Hearthstone.DataModels;
+using Hearthstone.UI;
+using UnityEngine;
+
+// Mounts the client's native Casual Duel / Heroic Duel entry picker (PVPDREntryPopup) when starting a new Duels run.
+internal static class NativeDuelsEntryUI
+{
+    private const string EntryPrefab = "PVPDREntryPopup.prefab:190ff07332827704098c58ab20d566a8";
+    private static readonly Type UberTextType = GameTypes.ByName("UberText");
+
+    private static ManualLogSource log;
+    private static WidgetInstance widget;
+    private static bool shown;
+    private static bool wired;
+    private static readonly HashSet<int> wiredIds = new HashSet<int>();
+    private static bool normalClickableWired;
+    private static bool heroicClickableWired;
+    private static float nextWireAt;
+    private static int entryFee;
+    private static long availableGold;
+    private static bool unlimitedGold;
+    private static Action<bool> onChosen;
+    private static int lastChooseFrame = -1;
+
+    internal static bool IsOpen => widget != null;
+    internal static GameObject RootObject => widget?.gameObject;
+
+    internal static void Initialize(ManualLogSource logger) => log = logger;
+
+    internal static void Show(int heroicFee, long gold, bool infiniteGold, Action<bool> callback)
+    {
+        Dismiss();
+        entryFee = heroicFee;
+        availableGold = gold;
+        unlimitedGold = infiniteGold;
+        onChosen = callback;
+        shown = false;
+        wired = false;
+        wiredIds.Clear();
+        normalClickableWired = false;
+        heroicClickableWired = false;
+        nextWireAt = 0f;
+        lastChooseFrame = -1;
+
+        try
+        {
+            widget = WidgetInstance.Create(EntryPrefab);
+            if (widget == null) throw new InvalidOperationException("WidgetInstance.Create returned null for " + EntryPrefab);
+            var model = new PVPDRLobbyDataModel {
+                IsFreeUnlocked = true,
+                IsPaidUnlocked = true,
+                IsEarlyAccess = false,
+            };
+            widget.BindDataModel(model, true);
+            widget.RegisterEventListener(OnWidgetEvent);
+            log?.LogInfo("DUELS entry picker spawned (fee=" + heroicFee + "g, gold=" + (infiniteGold ? "unlimited" : gold.ToString()) + ")");
+        }
+        catch (Exception error)
+        {
+            log?.LogWarning("DUELS entry picker spawn failed: " + error.Message);
+            Dismiss();
+        }
+    }
+
+    internal static void Update()
+    {
+        if (widget == null) return;
+        if (!NativeDuelsMode.IsDuelsAdventureActive || !SceneMgr.IsInitialized() || SceneMgr.Get().GetMode() != SceneMgr.Mode.ADVENTURE)
+        {
+            Dismiss();
+            return;
+        }
+        if (shown && (!normalClickableWired || !heroicClickableWired) && Time.realtimeSinceStartup >= nextWireAt)
+        {
+            nextWireAt = Time.realtimeSinceStartup + 0.25f;
+            if (!normalClickableWired) normalClickableWired = WireButton(widget.gameObject, "NormalButton", heroic: false);
+            if (!heroicClickableWired) heroicClickableWired = WireButton(widget.gameObject, "HeroicButton", heroic: true);
+        }
+        if (wired || !widget.IsReady || GameUtils.IsAnyTransitionActive()) return;
+
+        try
+        {
+            if (!shown)
+            {
+                UIContext.GetRoot()?.ShowPopup(widget.gameObject);
+                widget.transform.localScale *= 1.65f;
+                widget.Show();
+                shown = true;
+            }
+
+            foreach (Transform t in widget.GetComponentsInChildren<Transform>(true))
+            {
+                if (t == null) continue;
+                if (t.name == "EarlyAccessBanner")
+                    t.gameObject.SetActive(false);
+            }
+
+            SetDescription(widget.gameObject, "NormalDescription", "GLUE_PVPDR_ENTRY_POPUP_DESCRIPTION_NORMAL", "Play a free run", "Free");
+            SetDescription(widget.gameObject, "HeroiclDescription", "GLUE_PVPDR_ENTRY_POPUP_DESCRIPTION_HEROIC", "Play for Arena rewards", entryFee + " Gold");
+
+            normalClickableWired = WireButton(widget.gameObject, "NormalButton", heroic: false);
+            heroicClickableWired = WireButton(widget.gameObject, "HeroicButton", heroic: true);
+            WireDismiss(widget.gameObject);
+
+            wired = true;
+            log?.LogInfo("DUELS native entry picker ready");
+        }
+        catch (Exception error)
+        {
+            log?.LogWarning("DUELS entry picker setup failed: " + error.Message);
+        }
+    }
+
+    internal static void Dismiss()
+    {
+        shown = false;
+        wired = false;
+        wiredIds.Clear();
+        normalClickableWired = false;
+        heroicClickableWired = false;
+        nextWireAt = 0f;
+        onChosen = null;
+        lastChooseFrame = -1;
+        if (widget == null) return;
+        try { UIContext.GetRoot()?.DismissPopup(widget.gameObject); } catch { }
+        try { widget.gameObject.SetActive(false); UnityEngine.Object.Destroy(widget.gameObject); } catch { }
+        widget = null;
+    }
+
+    private static void OnWidgetEvent(string eventName)
+    {
+        if (string.IsNullOrEmpty(eventName)) return;
+        log?.LogInfo("DUELS entry event: " + eventName);
+        string lower = eventName.ToLowerInvariant();
+        if (lower == "heroic_store_opened")
+        {
+            Choose(heroic: true);
+            return;
+        }
+        if (lower.Contains("close") || lower.Contains("back") || lower.Contains("cancel") || lower.Contains("dismiss") || lower.Contains("hide"))
+            Dismiss();
+    }
+
+    private static void WireDismiss(GameObject root)
+    {
+        foreach (Transform t in root.GetComponentsInChildren<Transform>(true))
+        {
+            if (t == null) continue;
+            string n = t.name;
+            if (n.IndexOf("close", StringComparison.OrdinalIgnoreCase) < 0
+                && n.IndexOf("back", StringComparison.OrdinalIgnoreCase) < 0
+                && n.IndexOf("cancel", StringComparison.OrdinalIgnoreCase) < 0
+                && n.IndexOf("dismiss", StringComparison.OrdinalIgnoreCase) < 0
+                && n.IndexOf("scrim", StringComparison.OrdinalIgnoreCase) < 0
+                && n.IndexOf("clickcatcher", StringComparison.OrdinalIgnoreCase) < 0
+                && n.IndexOf("dimmed", StringComparison.OrdinalIgnoreCase) < 0)
+                continue;
+            foreach (var clickable in t.GetComponents<Clickable>())
+                clickable.AddEventListener(UIEventType.RELEASE, _ => Dismiss());
+            foreach (var el in t.GetComponents<PegUIElement>())
+                el.AddEventListener(UIEventType.RELEASE, _ => Dismiss());
+        }
+    }
+
+    private static bool WireButton(GameObject root, string buttonName, bool heroic)
+    {
+        var matches = root.GetComponentsInChildren<Transform>(true)
+            .Where(t => t != null && t.name == buttonName)
+            .ToList();
+        if (matches.Count == 0) return false;
+        string otherName = heroic ? "NormalButton" : "HeroicButton";
+        bool activeHasClickable = false;
+        int addedClickables = 0;
+        int addedPegs = 0;
+        int totalClickables = 0;
+        int totalPegs = 0;
+        bool anyActive = false;
+
+        bool UnderOther(Transform t, Transform stop)
+        {
+            for (Transform cur = t; cur != null && cur != stop; cur = cur.parent)
+                if (cur.name == otherName) return true;
+            return false;
+        }
+
+        foreach (Transform btn in matches)
+        {
+            if (btn.gameObject.activeInHierarchy) anyActive = true;
+            var clickables = btn.GetComponentsInChildren<Clickable>(true)
+                .Where(c => c != null && !UnderOther(c.transform, btn)).ToList();
+            totalClickables += clickables.Count;
+            if (btn.gameObject.activeInHierarchy && clickables.Any(c => c.gameObject.activeInHierarchy)) activeHasClickable = true;
+            foreach (var clickable in clickables)
+            {
+                clickable.Active = true;
+                if (wiredIds.Add(clickable.GetInstanceID()))
+                {
+                    clickable.AddEventListener(UIEventType.RELEASE, _ => Choose(heroic));
+                    addedClickables++;
+                }
+            }
+            var pegs = btn.GetComponentsInChildren<PegUIElement>(true)
+                .Where(e => e != null && !UnderOther(e.transform, btn)).ToList();
+            totalPegs += pegs.Count;
+            foreach (var el in pegs)
+            {
+                if (wiredIds.Add(el.GetInstanceID()))
+                {
+                    el.AddEventListener(UIEventType.RELEASE, _ => Choose(heroic));
+                    addedPegs++;
+                }
+            }
+        }
+        if (addedClickables > 0 || addedPegs > 0)
+            log?.LogInfo("DUELS entry wired " + buttonName + ": matches=" + matches.Count + " active=" + anyActive
+                + " +clickables=" + addedClickables + " (total=" + totalClickables + ") +pegs=" + addedPegs + " (total=" + totalPegs + ")");
+        return activeHasClickable;
+    }
+
+    private static void Choose(bool heroic)
+    {
+        if (widget == null || lastChooseFrame == Time.frameCount || DialogManager.Get()?.ShowingDialog() == true) return;
+        lastChooseFrame = Time.frameCount;
+        log?.LogInfo("DUELS entry chosen heroic=" + heroic + " gold=" + availableGold + " fee=" + entryFee);
+        if (heroic && !unlimitedGold && availableGold < entryFee)
+        {
+            DialogManager.Get()?.ShowPopup(new AlertPopup.PopupInfo {
+                m_headerText = "Not Enough Gold",
+                m_text = "Heroic Duel requires " + entryFee + " Gold (you have " + availableGold + " Gold).",
+                m_responseDisplay = AlertPopup.ResponseDisplay.OK,
+            });
+            return;
+        }
+        var callback = onChosen;
+        Dismiss();
+        callback?.Invoke(heroic);
+    }
+
+    private static void SetDescription(GameObject root, string objectName, string locKey, string fallback, string costLine)
+    {
+        if (UberTextType == null) return;
+        Transform target = root.GetComponentsInChildren<Transform>(true).FirstOrDefault(t => t != null && t.name == objectName);
+        if (target == null) return;
+        Component ut = target.GetComponent(UberTextType);
+        if (ut == null) return;
+        string localized = GameStrings.Get(locKey);
+        string baseText = string.IsNullOrEmpty(localized) || localized.StartsWith("GLUE_", StringComparison.Ordinal)
+            ? fallback : localized;
+        var prop = AccessTools.Property(UberTextType, "Text");
+        prop?.SetValue(ut, baseText + "\n" + costLine, null);
+        AccessTools.Method(UberTextType, "UpdateNow", new[] { typeof(bool) })?.Invoke(ut, new object[] { false });
+    }
+}

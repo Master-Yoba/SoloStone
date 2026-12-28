@@ -10,6 +10,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../shared/ClientTestInputs.cs" />
+    <Compile Include="../shared/AdventureRegressionInventory.cs" Link="AdventureRegressionInventory.cs" />
     <Compile Include="../progression/ClassicArenaChecks.cs" />
     <Compile Include="../../plugin/NativeStallClock.cs" Link="NativeStallClock.cs" />
     <Compile Include="../../plugin/ClientBridge.Reconnect.cs" />
@@ -26,6 +27,7 @@
     <Compile Include="../shared/FairViewFixture.cs" Link="FairViewFixture.cs" />
     <Compile Include="../../plugin/NativeUIProjection.cs" Link="NativeUIProjection.cs" />
     <Compile Include="../../plugin/NativeDeckEditorSave.cs" Link="NativeDeckEditorSave.cs" />
+    <Compile Include="../../plugin/NativeTouristDeckRules.cs" Link="NativeTouristDeckRules.cs" />
     <Compile Include="../../plugin/NativeClientApi.cs" Link="NativeClientApi.cs" />
     <Compile Include="../../plugin/NativeDeckCodeImport.cs" Link="NativeDeckCodeImport.cs" />
     <Compile Include="../../plugin/NativeDeckCodeProfile.cs" Link="NativeDeckCodeProfile.cs" />

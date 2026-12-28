@@ -52,8 +52,75 @@ internal static class NativeCollectionTestUi
             }
         }
         if (tray != null)
+        {
             foreach (var tile in tray.GetComponentsInChildren<DeckTrayDeckTileVisual>(true))
-                if (!string.IsNullOrEmpty(tile.GetCardID())) Active(tile, "collection.deckcard." + tile.GetCardID());
+            {
+                string cardId = tile.GetCardID();
+                if (string.IsNullOrEmpty(cardId)) continue;
+                bool inSideboardTray = HasAncestorType(tile.transform, "DeckSideboardTray");
+                Active(tile, (inSideboardTray ? "collection.sideboard.card." : "collection.deckcard.") + cardId);
+                if (!inSideboardTray)
+                {
+                    foreach (var button in tile.GetComponentsInChildren<UIBButton>(true))
+                        if (HasAncestorType(button.transform, "DeckCardBarSideboardWidget"))
+                        {
+                            Active(button, "collection.sideboard." + cardId);
+                            break;
+                        }
+                }
+            }
+            foreach (var component in tray.GetComponentsInChildren<MonoBehaviour>(true))
+            {
+                if (component == null || !component.gameObject.activeInHierarchy || !IsTypeOrDerived(component.GetType(), "DeckSideboardTray")) continue;
+                var controls = component.GetComponentsInChildren<PegUIElement>(true)
+                    .Where(control => control != null && control.gameObject.activeInHierarchy).ToArray();
+                var done = controls.FirstOrDefault(c => c is UIBButton && HasNamedTransform(c.transform, component.transform, "done"))
+                    ?? controls.FirstOrDefault(c => HasNamedTransform(c.transform, component.transform, "done"));
+                Active(done, "collection.sideboard.done");
+                var portrait = controls.FirstOrDefault(c => !IsTypeOrDerived(c.GetType(), "ZilliaxPortraitCardVisual")
+                        && HasNamedTransform(c.transform, component.transform, "Portrait"))
+                    ?? controls.FirstOrDefault(c => IsTypeOrDerived(c.GetType(), "ZilliaxPortraitCardVisual"));
+                Active(portrait, "collection.sideboard.zilliax.portrait");
+            }
+        }
+        if (display.GetPageManager() is CollectionPageManager pageManager && pageManager.gameObject.activeInHierarchy)
+        {
+            foreach (var tab in pageManager.GetComponentsInChildren<PegUIElement>(true))
+            {
+                if (tab == null || !tab.gameObject.activeInHierarchy || !IsTypeOrDerived(tab.GetType(), "BookTab")) continue;
+                string tabName = tab.gameObject.name ?? "";
+                if (string.Equals(tabName, "ZILLIAX_FUNCTIONAL", StringComparison.OrdinalIgnoreCase))
+                    Active(tab, "collection.sideboard.zilliax.modules");
+                else if (string.Equals(tabName, "ZILLIAX_VERSIONS", StringComparison.OrdinalIgnoreCase))
+                    Active(tab, "collection.sideboard.zilliax.blueprints");
+            }
+            foreach (var visual in pageManager.GetComponentsInChildren<CollectionCardVisual>(true))
+                if (visual != null && visual.IsShown() && visual.GetVisualType() == CollectionUtils.ViewMode.CARDS
+                    && visual.Premium != TAG_PREMIUM.NORMAL && LocalDecks.IsAdmittedWildVirtualSideboardCard(visual.CardId))
+                    Active(visual, UiRules.CollectionCardId(visual.CardId));
+        }
+    }
+
+    private static bool IsTypeOrDerived(Type type, string name)
+    {
+        for (var current = type; current != null; current = current.BaseType)
+            if (current.Name == name) return true;
+        return false;
+    }
+
+    private static bool HasAncestorType(Transform leaf, string typeName) =>
+        leaf != null && leaf.GetComponentsInParent<MonoBehaviour>(true)
+            .Any(component => component != null && IsTypeOrDerived(component.GetType(), typeName));
+
+    private static bool HasNamedTransform(Transform leaf, Transform stopAt, string token)
+    {
+        for (var current = leaf; current != null; current = current.parent)
+        {
+            if (current.name != null && current.name.IndexOf(token, StringComparison.OrdinalIgnoreCase) >= 0)
+                return true;
+            if (current == stopAt) break;
+        }
+        return false;
     }
 
     private static UIBScrollable Scroller(UiElement item)

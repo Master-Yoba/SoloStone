@@ -68,6 +68,8 @@ namespace SabberStoneCore.Model.Entities
 			: base(in controller, in card, in tags, in id)
 		{
 			Auras = new List<Aura>();
+			if (tags != null && tags.TryGetValue(GameTag.HEALTH, out int health)) _modifiedHealth = health;
+			if (tags != null && tags.TryGetValue(GameTag.ATK, out int attack)) _modifiedATK = attack;
 			// A hero created hurt (George and Karl's partner coming back): his FULL_ENTITY, built from the cached Damage,
 			// carries it, and no later DAMAGE change shows as a hit.
 			if (tags != null && tags.TryGetValue(GameTag.DAMAGE, out int damage) && damage != 0) InitDamage(damage);
@@ -90,10 +92,23 @@ namespace SabberStoneCore.Model.Entities
 
 		public override int AttackDamage => Actions.DamageArithmetic.Add(base.AttackDamage, Game.CurrentPlayer != Controller ? 0 : Weapon?.AttackDamage ?? 0);
 
+        internal int AttackWithoutWeapon =>
+            Actions.DamageArithmetic.Cap((long)(_modifiedATK ?? Card.ATK) + (AuraEffects?.ATK ?? 0));
+
+        internal void RecordHeistAttackGain(int previous)
+        {
+            if (ReferenceEquals(Controller.Hero, this))
+            {
+                int delta = AttackWithoutWeapon - previous;
+                Game.Facts.HeistProgress(Controller, HeistProgressKind.HeroAttack, delta);
+                if (delta > 0) Actions.QuestRules.NotifyHeroAttackGained(this, delta);
+            }
+        }
+
 		public int TotalAttackDamage => AttackDamage/* + (Weapon?.AttackDamage ?? 0)*/;
 
 		public override bool CanAttack
-			=> AttackDamage > 0
+			=> !IsDead && AttackDamage > 0
 			   && (!IsExhausted
                    || (_extraAttacksThisTurn > 0 && _extraAttacksThisTurn >= _numAttackThisTurn))
 			   && !IsFrozen
@@ -132,7 +147,7 @@ namespace SabberStoneCore.Model.Entities
 				IsExhausted = NumAttacksThisTurn >= AttackLimit;
 		}
 
-		public override bool HasLifeSteal => this[GameTag.LIFESTEAL] > 0 || (Weapon?.HasLifeSteal ?? false);
+		public override bool HasLifeSteal => (AuraEffects?.Lifesteal ?? false) || this[GameTag.LIFESTEAL] > 0 || (Weapon?.HasLifeSteal ?? false);
 
 		public override bool IsImmune
 		{
@@ -164,6 +179,9 @@ namespace SabberStoneCore.Model.Entities
 				UpdateAttackReadinessAfterAttackLimitChange(previousLimit);
 			}
 
+            if (Actions.PayloadRules.TracksWeaponEquips(Game))
+                Controller[Actions.FestivalHandRules.WeaponsEquippedThisGame]++;
+            Game.Facts.HeistProgress(Controller, HeistProgressKind.WeaponEquipped);
 			Game.TriggerManager.OnEquipWeaponTrigger(weapon);
 		}
 
@@ -178,7 +196,17 @@ namespace SabberStoneCore.Model.Entities
 			if (Weapon.HasDeathrattle)
 				Weapon.ActivateTask(PowerActivation.DEATHRATTLE);
 
-			Game.TriggerManager.OnDeathTrigger(Weapon);
+			if (_equippingWeapon)
+				Weapon[Actions.FestivalHandRules.ReplacedWeapon] = 1;
+			try
+			{
+				Game.TriggerManager.OnDeathTrigger(Weapon);
+			}
+			finally
+			{
+				if (_equippingWeapon)
+					Weapon.NativeTags.Remove(Actions.FestivalHandRules.ReplacedWeapon);
+			}
 
 			Game.Log(LogLevel.INFO, BlockType.PLAY, "Hero", !Game.Logging? "":$"Butcher's knife incoming to graveyard, say 'gugus' to {Weapon}");
 			Weapon.MarkDestroyed();
@@ -206,6 +234,30 @@ namespace SabberStoneCore.Model.Entities
 			removedWeapon.PublishArmorAttackChange(previousWeaponAttack);
 			UpdateAttackReadinessAfterAttackLimitChange(previousLimit);
 		}
+
+        internal Weapon DetachBorrowedWeapon()
+        {
+            var weapon = Weapon;
+            if (weapon == null) return null;
+            int previousLimit = AttackLimit;
+            int attack = weapon.AttackDamage;
+            Actions.WeaponBorrowRules.SuspendBindings(weapon);
+            foreach (var actor in weapon.AppliedEnchantments?.ToArray() ?? Array.Empty<Enchantment>())
+                Actions.WeaponBorrowRules.SuspendBindings(actor);
+            Weapon = null;
+            EquippedWeapon = 0;
+            weapon.PublishArmorAttackChange(attack);
+            UpdateAttackReadinessAfterAttackLimitChange(previousLimit);
+            return weapon;
+        }
+
+        internal void RestoreBorrowedWeapon(Weapon weapon)
+        {
+            Actions.WeaponBorrowRules.ResumeBindings(weapon);
+            foreach (var actor in weapon.AppliedEnchantments?.ToArray() ?? Array.Empty<Enchantment>())
+                Actions.WeaponBorrowRules.ResumeBindings(actor);
+            AddWeapon(weapon);
+        }
 
 		public override IPlayable Clone(in Controller controller)
 		{

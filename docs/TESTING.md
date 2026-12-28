@@ -195,7 +195,7 @@ compiled hooks against your client. That needs `references/bepinex/BepInEx.dll` 
 | `progression-standard-batches` | The Standard test loaners and batch manifests against the client's card export (about 14,000 checks). `client` tier: it needs `data/carddb/<build>/cards.json.gz` and `set-overrides.json`, built from your client and never committed, and is skipped without them. It needs no client library |
 | `shop` | The native shop: catalogue, purchases, deck tiles and art maths |
 | `native-match-logic` | The native match checks that need no client: the opponent turn runner, presentation and memory, rematch, the quest bot, 36 showcase games, fair-view privacy, coin-flip control, debug scenario lane paths and files, the match event log budget, NPC pet seats and the controller admission invariant. Slices: `--npc-runner-only`, `--npc-presentation-only`, `--rematch-only`, `--quests-only`, `--showcase-only`, `--npc-pets-only`, `--coin-flip-only`, `--debug-scenario-only`, `--fair-view-only`, `--match-event-log-only`, `--controller-admission-only`, `--hero-replacement-only`; any other argument fails |
-| `native-bindings-logic` | Plugin logic that needs no client: the crafting, matchmaking, rank, home, strings and status-routine hooks (built from extracts of the plugin sources), and the plugin source-text pins (achievement toast, reward UI, format lock and Dungeon Run screen code must contain, or must not contain, given text), and the deck tracker's size and scroll maths (`plugin/TrackerSizing.cs`). The tracker's mouse handling (resize handle, minimize button, wheel) is IMGUI glue that no suite runs: it needs a live look, and a plain IMGUI overlay cannot stop the game reading the same click or wheel through its own input |
+| `native-bindings-logic` | Plugin logic that needs no client: the crafting, matchmaking, rank, home, strings and status-routine hooks (built from extracts of the plugin sources), and the plugin source-text pins (achievement toast, reward UI, format lock and Dungeon Run screen code must contain, or must not contain, given text), the client enum lookup by name (`plugin/ClientEnum.cs`, and a pin that no plugin source bakes in an `Option` number), and the deck tracker's size and scroll maths (`plugin/TrackerSizing.cs`). The tracker's mouse handling (resize handle, minimize button, wheel) is IMGUI glue that no suite runs: it needs a live look, and a plain IMGUI overlay cannot stop the game reading the same click or wheel through its own input |
 | `fx-harmony` | The effect patches applied by the real Harmony library under Mono. Needs `mono` |
 | `fire-fx-scene` | The fire effect scene helper |
 | `test-control` | Board trace request validation and per-frame sampling with stand-in game objects: both sides, slots/tags/positions, replacement, frame windows, errors and response bounds. Needs no client |
@@ -217,7 +217,7 @@ These suites compile or load your client's libraries. Run one with `python3 test
 
 | Suite | What it covers |
 |---|---|
-| `native-bindings` | The plugin's bindings: every client method it patches exists in your client libraries, the built plugin's references, the pack hook IL, and the Dungeon Run screen (its client contracts, and its own intermediate code: how the scene reaches the run screen, when Back answers, that Retire saves first). Its client-free checks are in `native-bindings-logic` |
+| `native-bindings` | The plugin's bindings: every client method it patches exists in your client libraries, the built plugin's references, the client options it looks up by name, the pack hook IL, and the Dungeon Run screen (its client contracts, and its own intermediate code: how the scene reaches the run screen, when Back answers, that Retire saves first). Its client-free checks are in `native-bindings-logic` |
 | `native-match` | The native match: plugin match logic on recorded games, and the recipe editor of the built plugin. Its checks that need no client run in `native-match-logic` |
 | `transport-invariants` | Engine-to-client transport: invariants over recorded and random games. It is the longest suite (about 50 minutes on a fast Mac) |
 
@@ -454,22 +454,25 @@ engine rather than picking a side. `goldens check` refuses a file in the single-
 `engineSha` and `historySha` fields); `rerecord` converts it, filling in each game's decisions hash, even when no game
 changed, so an older branch is brought up to date by the same command.
 
-A schema 3 record written before the random pool policy (`randomPoolPolicyVersion`) replays on the frozen legacy pools, and a
-plain `rerecord` keeps it there: it repairs hashes without changing which cards a random effect can roll. To move a file
-onto the match random pool policy (random effects draw only from the match's Standard pool, #141) pass
-`--renew-random-pools`: every unversioned game in scope is run again under the policy and stamped with it, and the
-games whose result changes are classified as above. Schema 2 files stay on the frozen pools and refuse the flag.
+Every golden file and pinned replay is schema 3 (`replaySchema` 3), recorded on the current rules and stamped with the
+current random pool policy (`randomPoolPolicyVersion: match-random/1`), the card pool its record pins
+(`poolPolicyVersion`) and the Dark Gift policy (`darkGiftPolicyVersion`). The engine has no legacy compatibility flags:
+a file that replays under anything but the current rules and pool policy is a fixture to renew, not a mode to run.
+
+When a golden or replay fails, first decide whether the failure signals a regression. An unexpected action, winner or
+state shift on cards your change does not touch is a regression: fix the change, and never renew a fixture to make it
+pass. Renew fixtures only for an intentional, reviewed change — a retail rule or metadata update that review has
+accepted — and re-record explicitly: goldens with `HsSim.dll goldens rerecord` (or `goldens record` for a new suite),
+pinned replays with `EngineProof.dll --renew-replay` (or the tail renewal tool above). Audit every re-recorded game
+with the classification and review rules above before committing it.
 
 `--dry-run` prints the same and writes nothing. Exit code 0 is success, 1 is a refusal or failure (a game could not be
 re-recorded, a behaviour or state change without its flag, a re-recorded game that still does not match, or a file not in the
 form `goldens record` writes); nothing is written then. 2 is a usage error.
 
-Schema 3 files (`core-2026`, `offline-standard-pools-v1`) are re-run on the card pool their record pins. Schema 2 files
-(`classic-source`, `modern`, `core-reprints`) record no pool, so their games are re-run unpinned, under the current
-pool and Dark Gift rules, and stored in the schema 2 form. They replay under the legacy rules, so the re-check is what
-guards them: a re-recorded game is replayed from the text that would be written, and nothing is written if any one still
-mismatches. Rerecord also refuses a case that can no longer be built or whose identity (id, decks, seed, policy)
-changed. It prints `N re-recorded (S shape only, T state, B behaviour), M unchanged, all K match`.
+Every file is re-run on the card pool its record pins, under the current pool and Dark Gift rules. Rerecord refuses a
+case that can no longer be built or whose identity (id, decks, seed, policy) changed. It prints
+`N re-recorded (S shape only, T state, B behaviour), M unchanged, all K match`.
 
 `goldens record` is for **creating a new suite**. It regenerates the whole file from the current deck list and card pool
 and replaces it: every game can change and games for newly added decks appear. Do not use it to absorb one engine
